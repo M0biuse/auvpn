@@ -1,0 +1,315 @@
+// AUVPN — remaining settings sections (General / Routing / DNS / Subscription /
+// Core / Security / Interface). Plain-language labels + descriptions for
+// non-technical users; technical knobs live behind the Advanced toggle.
+// Each section is a self-contained component so files stay small and reusable.
+
+import { Theme } from "theme.slint";
+import { Picker, TextField, NumberField } from "inputs.slint";
+import { ToggleSwitch, SettingRow, TestBtn, AccentSwatch } from "widgets.slint";
+
+// 0: Общие — app behavior (no core restart)
+export component GeneralSection inherits VerticalLayout {
+    in-out property <bool> autostart: false;
+    in-out property <bool> start-minimized: false;
+    in-out property <bool> close-to-tray: true;
+    spacing: 4px;
+    SettingRow {
+        label: "Запускать вместе с Windows";
+        desc: "AUVPN включится сам при входе в систему.";
+        ToggleSwitch { on: root.autostart; toggled => { root.autostart = !root.autostart; } }
+    }
+    SettingRow {
+        label: "Запускать свёрнутым";
+        desc: "Показывать только значок в трее, без окна.";
+        ToggleSwitch { on: root.start-minimized; toggled => { root.start-minimized = !root.start-minimized; } }
+    }
+    SettingRow {
+        label: "При закрытии сворачивать в трей";
+        desc: "Иначе крестик полностью завершает приложение.";
+        ToggleSwitch { on: root.close-to-tray; toggled => { root.close-to-tray = !root.close-to-tray; } }
+    }
+}
+
+// 3: Маршрутизация — what bypasses the tunnel (key for RU)
+export component RoutingSection inherits VerticalLayout {
+    in-out property <[string]> rules;
+    in-out property <[string]> summaries;
+    in-out property <string> rule-error;
+    in-out property <string> rule-value;
+    in-out property <int> rule-kind;
+    in-out property <int> rule-action;
+    in-out property <int> rule-index;
+    callback command(int, int);
+    in-out property <bool> bypass-lan: true;
+    in-out property <bool> bypass-ru: false;
+    in-out property <bool> block-ads: false;
+    in-out property <string> direct-domains: "";
+    in property <bool> advanced: false;
+    spacing: 4px;
+    SettingRow {
+        label: "Локальная сеть напрямую";
+        desc: "Принтеры, роутер и устройства дома работают мимо VPN.";
+        ToggleSwitch { on: root.bypass-lan; toggled => { root.bypass-lan = !root.bypass-lan; } }
+    }
+    SettingRow {
+        label: "Российские сайты напрямую";
+        desc: "Домены .ru / .su / .рф не идут через туннель — быстрее и без зарубежного IP.";
+        ToggleSwitch { on: root.bypass-ru; toggled => { root.bypass-ru = !root.bypass-ru; } }
+    }
+    SettingRow {
+        label: "Блокировать рекламу";
+        desc: "Рекламные домены отсекаются по готовому списку.";
+        ToggleSwitch { on: root.block-ads; toggled => { root.block-ads = !root.block-ads; } }
+    }
+    if root.advanced : SettingRow {
+        label: "Свои сайты напрямую";
+        desc: "Домены через запятую, например: gosuslugi.ru, nalog.ru";
+        TextField { width: 240px; placeholder-text: "site.ru, example.com"; text <=> root.direct-domains; }
+    }
+    Text { text: "Правила применяются сверху вниз, перед встроенными исключениями"; color: Theme.text-hint; font-size: 11px; wrap: word-wrap; }
+    if root.rule-error != "" : Text { text: root.rule-error; color: Theme.danger; font-size: 11px; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            width: 160px;
+            spacing: 2px;
+            Text { text: "Тип условия"; color: Theme.text-hint; font-size: 10px; }
+            Picker { width: 160px; model: ["Домен", "Суффикс", "Ключевое слово", "IP CIDR", "Имя процесса", "Путь процесса"]; current-index <=> root.rule-kind; }
+        }
+        VerticalLayout {
+            width: 140px;
+            spacing: 2px;
+            Text { text: "Действие"; color: Theme.text-hint; font-size: 10px; }
+            Picker { width: 140px; model: ["Прокси", "Напрямую", "Блокировать"]; current-index <=> root.rule-action; }
+        }
+    }
+    TextField { text <=> root.rule-value; placeholder-text: root.rule-kind == 3 ? "192.168.0.0/16 или 2001:db8::/32" : (root.rule-kind == 5 ? "C:\\Apps\\app.exe" : "Домен / слово / имя процесса (одно значение)"); }
+    HorizontalLayout {
+        spacing: 6px;
+        TestBtn { label: root.rule-index < 0 ? "Добавить" : "Сохранить"; clicked => { root.command(0, root.rule-index); } }
+        TestBtn { label: "Новое"; clicked => { root.rule-index = -1; root.rule-value = ""; } }
+    }
+    for rule[i] in root.summaries : Rectangle {
+        height: 28px;
+        border-radius: 6px;
+        background: root.rule-index == i ? Theme.accent-soft : Theme.fill-subtle;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 4px;
+            spacing: 4px;
+            Text { text: rule; color: root.rule-index == i ? Theme.accent : Theme.text; font-size: 11px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            TestBtn { width: 38px; label: "Вкл"; clicked => { root.command(1, i); } }
+            TestBtn { width: 38px; label: "Ред"; clicked => { root.command(2, i); } }
+            TestBtn { width: 30px; label: "↑"; clicked => { root.command(3, i); } }
+            TestBtn { width: 30px; label: "↓"; clicked => { root.command(4, i); } }
+            TestBtn { width: 30px; label: "×"; clicked => { root.command(5, i); } }
+        }
+    }
+}
+
+// 4: DNS — preset picker instead of a raw URL
+export component DnsSection inherits VerticalLayout {
+    in-out property <string> remote-dns: "";
+    in-out property <string> dns-strategy: "prefer_ipv4";
+    in-out property <string> direct-dns: "local";
+    in-out property <string> bootstrap-dns: "local";
+    in-out property <bool> dns-cache: true;
+    in-out property <bool> fakeip: false;
+    in property <bool> advanced: false;
+    spacing: 4px;
+    SettingRow {
+        label: "DNS-сервер";
+        desc: "Как распознаются адреса сайтов. Cloudflare/Google — быстрее и приватнее системного.";
+        Picker {
+            width: 220px;
+            model: ["Системный (по умолчанию)", "Cloudflare (1.1.1.1)", "Google (8.8.8.8)", "Свой адрес"];
+            current-index: root.remote-dns == "" ? 0 : (root.remote-dns == "https://1.1.1.1/dns-query" ? 1 : (root.remote-dns == "https://8.8.8.8/dns-query" ? 2 : 3));
+            selected(str) => {
+                if str == "Системный (по умолчанию)" { root.remote-dns = ""; }
+                else if str == "Cloudflare (1.1.1.1)" { root.remote-dns = "https://1.1.1.1/dns-query"; }
+                else if str == "Google (8.8.8.8)" { root.remote-dns = "https://8.8.8.8/dns-query"; }
+                if str == "Свой адрес" { root.remote-dns = "udp://1.1.1.1"; }
+            }
+        }
+    }
+    if root.remote-dns != "" && root.remote-dns != "https://1.1.1.1/dns-query" && root.remote-dns != "https://8.8.8.8/dns-query" : SettingRow {
+        label: "Свой DNS-адрес";
+        desc: "DoH-адрес, например https://dns.example/dns-query";
+        TextField { width: 240px; placeholder-text: "https://…/dns-query"; text <=> root.remote-dns; }
+    }
+    SettingRow {
+        label: "Версия IP-адресов";
+        desc: "«Предпочитать IPv4» подходит большинству сетей.";
+        Picker {
+            width: 220px;
+            model: ["Предпочитать IPv4", "Только IPv4", "Предпочитать IPv6", "Только IPv6"];
+            current-index: root.dns-strategy == "ipv4_only" ? 1 : (root.dns-strategy == "prefer_ipv6" ? 2 : (root.dns-strategy == "ipv6_only" ? 3 : 0));
+            selected(str) => {
+                if str == "Только IPv4" { root.dns-strategy = "ipv4_only"; }
+                else if str == "Предпочитать IPv6" { root.dns-strategy = "prefer_ipv6"; }
+                else if str == "Только IPv6" { root.dns-strategy = "ipv6_only"; }
+                else { root.dns-strategy = "prefer_ipv4"; }
+            }
+        }
+    }
+    if root.advanced : SettingRow {
+        label: "FakeIP";
+        desc: "Подменные IP для ускорения. Нужно для режима «Весь компьютер».";
+        ToggleSwitch { on: root.fakeip; toggled => { root.fakeip = !root.fakeip; } }
+    }
+    SettingRow { label: "DNS напрямую"; desc: "local или https://, tls://, udp://"; TextField { width: 240px; text <=> root.direct-dns; } }
+    SettingRow { label: "Bootstrap DNS"; desc: "local или DNS по IP (без hostname)"; TextField { width: 240px; text <=> root.bootstrap-dns; } }
+    SettingRow { label: "DNS-кэш"; desc: "Кэшировать ответы DNS"; ToggleSwitch { on: root.dns-cache; toggled => { root.dns-cache = !root.dns-cache; } } }
+}
+
+// 5: Подписка — free-list auto refresh
+export component SubscriptionSection inherits VerticalLayout {
+    in-out property <bool> sub-auto-update: true;
+    in-out property <int> sub-interval: 60;
+    in-out property <string> sub-user-agent: "";
+    in property <bool> advanced: false;
+    spacing: 4px;
+    SettingRow {
+        label: "Обновлять список автоматически";
+        desc: "Бесплатные серверы часто умирают — список обновляется сам.";
+        ToggleSwitch { on: root.sub-auto-update; toggled => { root.sub-auto-update = !root.sub-auto-update; } }
+    }
+    SettingRow {
+        label: "Как часто обновлять";
+        desc: "Интервал в минутах (30–1440).";
+        NumberField { width: 110px; minimum: 30; maximum: 1440; value <=> root.sub-interval; }
+    }
+    if root.advanced : SettingRow {
+        label: "User-Agent";
+        desc: "Заголовок запроса к источнику списка. Пусто = по умолчанию.";
+        TextField { width: 240px; text <=> root.sub-user-agent; }
+    }
+}
+
+// 6: Ядро — sing-box internals (mostly advanced)
+export component CoreSection inherits VerticalLayout {
+    in-out property <string> log-level: "info";
+    in-out property <string> urltest-interval: "3m";
+    in-out property <int> urltest-tolerance: 50;
+    in-out property <bool> sniff: false;
+    in-out property <bool> cache-file: false;
+    in-out property <bool> ntp: false;
+    in property <bool> advanced: false;
+    spacing: 4px;
+    SettingRow {
+        label: "Подробность логов";
+        desc: "«Инфо» — обычный режим. «Отладка» — для диагностики проблем.";
+        Picker {
+            width: 220px;
+            model: ["Ошибка (минимум)", "Предупреждения", "Инфо (обычный)", "Отладка (подробно)"];
+            current-index: root.log-level == "error" ? 0 : (root.log-level == "warn" ? 1 : (root.log-level == "debug" || root.log-level == "trace" ? 3 : 2));
+            selected(str) => {
+                if str == "Ошибка (минимум)" { root.log-level = "error"; }
+                else if str == "Предупреждения" { root.log-level = "warn"; }
+                else if str == "Отладка (подробно)" { root.log-level = "debug"; }
+                else { root.log-level = "info"; }
+            }
+        }
+    }
+    if root.advanced : SettingRow {
+        label: "Интервал автовыбора";
+        desc: "Как часто проверять серверы (например 3m, 30s).";
+        TextField { width: 110px; text <=> root.urltest-interval; }
+    }
+    if root.advanced : SettingRow {
+        label: "Порог переключения, ms";
+        desc: "Насколько новый сервер должен быть быстрее текущего.";
+        NumberField { width: 110px; minimum: 0; maximum: 1000; value <=> root.urltest-tolerance; }
+    }
+    if root.advanced : SettingRow {
+        label: "Распознавать домены (sniffing)";
+        desc: "Извлекать имена сайтов из TLS/HTTP для правил маршрутизации.";
+        ToggleSwitch { on: root.sniff; toggled => { root.sniff = !root.sniff; } }
+    }
+    if root.advanced : SettingRow {
+        label: "Сохранять кэш между запусками";
+        desc: "DNS-кэш и FakeIP не сбрасываются при перезапуске.";
+        ToggleSwitch { on: root.cache-file; toggled => { root.cache-file = !root.cache-file; } }
+    }
+    if root.advanced : SettingRow {
+        label: "Синхронизация времени (NTP)";
+        desc: "Точное время важно для TLS/Reality-подключений.";
+        ToggleSwitch { on: root.ntp; toggled => { root.ntp = !root.ntp; } }
+    }
+}
+
+// 7: Безопасность
+export component SecuritySection inherits VerticalLayout {
+    in property <string> warning;
+    Text { text: root.warning; color: Theme.caution; font-size: 11px; wrap: word-wrap; }
+    Text { text: "WFP действует пока жива сессия приложения; закрытие/сбой снимает фильтры. Ядро и loopback исключены. Selective apps не защищены глобально."; color: Theme.text-hint; font-size: 11px; wrap: word-wrap; }
+    in-out property <bool> kill-switch: false;
+    in-out property <bool> allow-insecure: false;
+    in-out property <string> cert-store: "system";
+    in property <bool> advanced: false;
+    spacing: 4px;
+    SettingRow {
+        label: "Kill switch (WFP, не проверен)";
+        desc: "Включение недоступно до проверки жизненного цикла и утечек. strict_route не является kill switch.";
+        TestBtn { label: root.kill-switch ? "Сбросить старый флаг" : "Недоступно"; disabled: !root.kill-switch; clicked => { root.kill-switch = false; } }
+    }
+    SettingRow {
+        label: "Разрешить небезопасный TLS";
+        desc: "Выкл: принудительная проверка TLS в копии профиля; сервер может не подключиться.";
+        ToggleSwitch { on: root.allow-insecure; toggled => { root.allow-insecure = !root.allow-insecure; } }
+    }
+    if root.advanced : SettingRow {
+        label: "Хранилище сертификатов";
+        desc: "Откуда брать доверенные корневые сертификаты.";
+        Picker {
+            width: 220px;
+            model: ["Системное (Windows)", "Mozilla (как в Firefox)", "Пустое (только явные CA)"];
+            current-index: root.cert-store == "mozilla" ? 1 : (root.cert-store == "none" ? 2 : 0);
+            selected(str) => {
+                if str == "Mozilla (как в Firefox)" { root.cert-store = "mozilla"; }
+                else if str == "Пустое (только явные CA)" { root.cert-store = "none"; }
+                else { root.cert-store = "system"; }
+            }
+        }
+    }
+}
+
+// 8: Интерфейс — theme + accent, applied live across the whole app.
+// The swatch colors below are the accent PRESETS (their own source of truth)
+// and must stay in sync with ACCENTS in src/theme.rs.
+export component InterfaceSection inherits VerticalLayout {
+    in-out property <string> theme: "dark";
+    in-out property <string> accent: "green";
+    spacing: 4px;
+    SettingRow {
+        label: "Тема оформления";
+        desc: "Как выглядят окна. «Как в системе» повторяет настройку Windows.";
+        Picker {
+            width: 220px;
+            model: ["Тёмная", "Светлая", "Как в системе"];
+            current-index: root.theme == "light" ? 1 : (root.theme == "system" ? 2 : 0);
+            selected(str) => {
+                root.theme = str == "Светлая" ? "light" : (str == "Как в системе" ? "system" : "dark");
+            }
+        }
+    }
+    SettingRow {
+        label: "Цвет акцента";
+        desc: "Подсветка кнопок, выбранного сервера и переключателей.";
+        HorizontalLayout {
+            spacing: 6px;
+            AccentSwatch { name: "Зелёный"; tint: #30d158; selected: root.accent == "green"; clicked => { root.accent = "green"; } }
+            AccentSwatch { name: "Синий"; tint: #0a84ff; selected: root.accent == "blue"; clicked => { root.accent = "blue"; } }
+            AccentSwatch { name: "Фиолетовый"; tint: #bf5af2; selected: root.accent == "violet"; clicked => { root.accent = "violet"; } }
+            AccentSwatch { name: "Оранжевый"; tint: #ff9f0a; selected: root.accent == "orange"; clicked => { root.accent = "orange"; } }
+            AccentSwatch { name: "Розовый"; tint: #ff375f; selected: root.accent == "pink"; clicked => { root.accent = "pink"; } }
+            AccentSwatch { name: "Голубой"; tint: #64d2ff; selected: root.accent == "cyan"; clicked => { root.accent = "cyan"; } }
+        }
+    }
+    Text {
+        text: "Тема и акцент применяются сразу после «Применить».";
+        color: Theme.text-faint;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}

@@ -1,0 +1,196 @@
+// AUVPN — compact, dark-themed input controls replacing the bulky std-widgets
+// (ComboBox / LineEdit / SpinBox). Sized to match the 11-12px settings UI so
+// dropdowns and fields no longer overflow the panel. Reusable across windows.
+
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+
+// Compact dropdown. API mirrors the std ComboBox subset we use:
+// `model`, `current-index` (in-out), `selected(string)` callback.
+export component Picker inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    callback selected(string);
+    height: 24px;
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.fill-active : Theme.fill-rest;
+    border-width: 1px;
+    border-color: popup.is-open ? Theme.accent-border : Theme.hairline;
+    accessible-role: combobox;
+
+    Text {
+        x: 8px;
+        width: parent.width - 26px;
+        height: 100%;
+        text: root.current-index >= 0 && root.current-index < root.model.length
+            ? root.model[root.current-index] : "";
+        font-size: 11px;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Path {
+        width: 10px; height: 10px;
+        x: parent.width - self.width - 8px;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24; viewbox-height: 24;
+        commands: "M6 9l6 6l6 -6";
+        fill: transparent;
+        stroke: Theme.text-hint;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: root.width;
+        height: min(root.model.length * 24px + 8px, 220px);
+        close-policy: close-on-click-outside;
+        Rectangle {
+            width: 100%; height: 100%;
+            border-radius: 6px;
+            background: Theme.bg-menu;
+            border-width: 1px;
+            border-color: Theme.fill-active;
+            ListView {
+                width: 100%; height: 100%;
+                for item[i] in root.model: Rectangle {
+                    height: 24px;
+                    property <bool> sel: i == root.current-index;
+                    background: sel ? Theme.accent-soft : (ita.has-hover ? Theme.hairline : transparent);
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: 100%;
+                        text: item;
+                        font-size: 11px;
+                        font-weight: sel ? 600 : 400;
+                        color: sel ? Theme.accent : Theme.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    ita := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.current-index = i;
+                            root.selected(item);
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Compact single-line text field. API: `text` (in-out), `placeholder-text`.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder-text: "";
+    height: 24px;
+    border-radius: 6px;
+    background: Theme.fill-input;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent-border : Theme.hairline;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        input := TextInput {
+            height: 100%;
+            font-size: 11px;
+            color: Theme.text;
+            selection-background-color: Theme.accent-selection;
+            selection-foreground-color: Theme.text-strong;
+            vertical-alignment: center;
+            single-line: true;
+        }
+    }
+    if root.text == "" && !input.has-focus : Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 100%;
+        text: root.placeholder-text;
+        font-size: 11px;
+        color: Theme.text-faint;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Compact number field with up/down steppers. API: `value` (in-out),
+// `minimum`, `maximum`.
+export component NumberField inherits Rectangle {
+    in-out property <int> value;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    height: 24px;
+    border-radius: 6px;
+    background: Theme.fill-input;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 2px;
+        spacing: 2px;
+        TextInput {
+            horizontal-stretch: 1;
+            height: 100%;
+            text: root.value;
+            font-size: 11px;
+            color: Theme.text;
+            vertical-alignment: center;
+            single-line: true;
+            input-type: number;
+            edited => {
+                root.value = self.text.to-float() != 0 || self.text == "0"
+                    ? Math.round(self.text.to-float()) : root.value;
+            }
+        }
+        VerticalLayout {
+            width: 16px;
+            spacing: 1px;
+            Rectangle {
+                height: 11px;
+                border-radius: 3px;
+                background: up.has-hover ? Theme.fill-strong : Theme.fill-rest;
+                Path {
+                    width: 8px; height: 8px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24; viewbox-height: 24;
+                    commands: "M6 15l6 -6l6 6";
+                    fill: transparent; stroke: Theme.text-hint; stroke-width: 2px;
+                    stroke-line-cap: round; stroke-line-join: round;
+                }
+                up := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.value = min(root.value + 1, root.maximum); }
+                }
+            }
+            Rectangle {
+                height: 11px;
+                border-radius: 3px;
+                background: dn.has-hover ? Theme.fill-strong : Theme.fill-rest;
+                Path {
+                    width: 8px; height: 8px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24; viewbox-height: 24;
+                    commands: "M6 9l6 6l6 -6";
+                    fill: transparent; stroke: Theme.text-hint; stroke-width: 2px;
+                    stroke-line-cap: round; stroke-line-join: round;
+                }
+                dn := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.value = max(root.value - 1, root.minimum); }
+                }
+            }
+        }
+    }
+}

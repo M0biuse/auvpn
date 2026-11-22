@@ -1,0 +1,182 @@
+// AUVPN — reusable settings/UI widgets (shared across all windows).
+// Extracted from app.slint to keep files modular (<= 500 lines rule).
+
+import { Theme } from "theme.slint";
+
+// compact text button (tests, Apply, small actions)
+export component TestBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> disabled: false;
+    in property <bool> highlighted: false;
+    callback clicked();
+    height: 22px;
+    border-radius: 6px;
+    background: root.highlighted ? Theme.accent-soft
+        : (ta.has-hover && !root.disabled ? Theme.fill-strong : Theme.fill-rest);
+    border-width: root.highlighted ? 1px : 0px;
+    border-color: Theme.accent-border;
+    opacity: root.disabled ? 0.4 : 1;
+    accessible-role: button;
+    accessible-label: root.label;
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        font-size: 11px;
+        font-weight: root.highlighted ? 600 : 400;
+        color: root.highlighted ? Theme.accent : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// dark-themed toggle switch; `on` is driven by the parent, toggled() flips it
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> on: false;
+    callback toggled();
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.on ? Theme.accent : Theme.bg-neutral;
+    accessible-role: switch;
+    accessible-checked: root.on;
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        x: root.on ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        background: Theme.knob;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// a labelled settings row: title + optional hint on the left, control on the right
+export component SettingRow inherits Rectangle {
+    in property <string> label;
+    in property <string> desc: "";
+    height: root.desc == "" ? 32px : 44px;
+    HorizontalLayout {
+        spacing: 10px;
+        padding-left: 4px;
+        padding-right: 4px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.label;
+                font-size: 12px;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.desc != "" : Text {
+                text: root.desc;
+                font-size: 10px;
+                color: Theme.text-faint;
+                overflow: elide;
+            }
+        }
+        @children
+    }
+}
+
+// left-nav item for the settings sections
+export component NavBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+    height: 30px;
+    border-radius: 8px;
+    background: root.active ? Theme.fill-active : (ta.has-hover ? Theme.fill-rest : transparent);
+    accessible-role: tab;
+    accessible-label: root.label;
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: 100%;
+        text: root.label;
+        font-size: 12px;
+        font-weight: root.active ? 600 : 400;
+        color: root.active ? Theme.text-strong : Theme.text-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// compact dark segmented tab (e.g. the app-picker "Запущенные / Установленные"
+// switch). Replaces the light fluent std-widgets Button so the picker matches
+// the rest of the dark UI. Sizing hugs the label.
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked();
+    width: chip-text.width + 24px;
+    height: 28px;
+    border-radius: 8px;
+    background: root.selected ? Theme.fill-selected : (ta.has-hover ? Theme.fill-rest : transparent);
+    border-width: root.selected ? 1px : 0px;
+    border-color: Theme.hairline-strong;
+    accessible-role: tab;
+    accessible-label: root.label;
+    chip-text := Text {
+        x: 12px;
+        text: root.label;
+        font-size: 12px;
+        font-weight: root.selected ? 600 : 400;
+        color: root.selected ? Theme.text-strong : Theme.text-muted;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// accent-color swatch: a filled circle, ringed + checked when selected.
+export component AccentSwatch inherits Rectangle {
+    in property <string> name;
+    in property <color> tint;
+    in property <bool> selected: false;
+    callback clicked();
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    background: transparent;
+    accessible-role: radio-button;
+    accessible-label: root.name;
+    accessible-checked: root.selected;
+    Rectangle {
+        x: 3px; y: 3px; width: 24px; height: 24px;
+        border-radius: 12px;
+        background: root.tint;
+        border-width: root.selected ? 2px : 0px;
+        border-color: Theme.text-strong;
+    }
+    if root.selected : Path {
+        x: 9px; y: 9px; width: 12px; height: 12px;
+        viewbox-width: 24; viewbox-height: 24;
+        commands: "M5 12l4 4l10 -10";
+        fill: transparent;
+        stroke: Theme.knob;
+        stroke-width: 2.5px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

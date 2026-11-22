@@ -1,0 +1,265 @@
+// AUVPN — «Подключение» и «TUN» settings sections.
+// Plain-language UI for non-technical users: every option has a human
+// description; technical knobs live behind the Advanced toggle.
+
+import { Theme } from "theme.slint";
+import { Picker, TextField, NumberField } from "inputs.slint";
+import { TestBtn, ToggleSwitch, SettingRow } from "widgets.slint";
+
+// radio-style card: title + description, green when selected
+component ModeCard inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <bool> selected: false;
+    callback clicked();
+    height: 64px;
+    border-radius: 10px;
+    background: root.selected ? Theme.accent-faint : (ta.has-hover ? Theme.fill-input : Theme.fill-subtle);
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent-ring : Theme.hairline;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            Rectangle {
+                width: 16px; height: 16px; border-radius: 8px;
+                border-width: 1.5px;
+                border-color: root.selected ? Theme.accent : Theme.text-faint;
+                Rectangle {
+                    width: 8px; height: 8px; border-radius: 4px;
+                    x: 4px; y: 4px;
+                    background: root.selected ? Theme.accent : transparent;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                font-size: 12px;
+                font-weight: root.selected ? 600 : 400;
+                color: root.selected ? Theme.text-strong : Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: root.desc;
+                font-size: 10px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// orange warning: TUN needs admin; offers a one-click elevated restart
+component AdminWarning inherits Rectangle {
+    callback restart();
+    height: 40px;
+    border-radius: 8px;
+    background: Theme.caution-soft;
+    border-width: 1px;
+    border-color: Theme.caution-border;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: "Нужны права администратора";
+            font-size: 11px;
+            color: Theme.caution;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        TestBtn {
+            width: 200px;
+            y: (parent.height - self.height) / 2;
+            label: "Перезапустить от администратора";
+            clicked => { root.restart(); }
+        }
+    }
+}
+
+// section 1: what traffic goes through the VPN
+export component ConnectionSection inherits VerticalLayout {
+    in-out property <int> conn-mode: 0;      // 0 manual proxy, 1 system proxy, 2 tun
+    in-out property <int> port: 2080;
+    in-out property <bool> allow-lan: false;
+    in property <bool> advanced: false;
+    in property <bool> elevated: false;
+    callback restart-elevated();
+    callback discover-apps(bool);
+
+    spacing: 6px;
+
+    Text {
+        text: "Что направлять через VPN";
+        font-size: 11px;
+        font-weight: 600;
+        color: Theme.text-hint;
+    }
+    ModeCard {
+        title: "Только выбранные приложения";
+        desc: "Выберите EXE: только они через VPN, остальные напрямую. TUN + администратор.";
+        selected: root.conn-mode == 3;
+        clicked => { root.conn-mode = 3; root.discover-apps(false); }
+    }
+    ModeCard {
+        title: "Браузеры и система";
+        desc: "Выберите браузеры: только они через VPN, остальная система напрямую. TUN + администратор.";
+        selected: root.conn-mode == 4;
+        clicked => { root.conn-mode = 4; root.discover-apps(true); }
+    }
+    ModeCard {
+        title: "Весь компьютер";
+        desc: "Весь трафик системы идёт через VPN (режим TUN). Нужны права администратора.";
+        selected: root.conn-mode == 2;
+        clicked => { root.conn-mode = 2; }
+    }
+    if root.conn-mode >= 2 && !root.elevated : AdminWarning {
+        restart => { root.restart-elevated(); }
+    }
+    Text {
+        text: root.conn-mode < 2 ? "Сейчас используется legacy-прокси без перехвата. Его выбор доступен в расширенных настройках." : "Пустой выбор: весь трафик напрямую. Сохраните выбор, затем нажмите «Применить».";
+        wrap: word-wrap; color: Theme.text-hint; font-size: 11px;
+    }
+    if root.advanced : SettingRow {
+        label: "Legacy-прокси (без TUN)";
+        desc: "Не является выборочным перехватом приложений.";
+        Picker {
+            width: 190px;
+            model: ["Не выбран", "Ручной прокси", "Системный прокси Windows"];
+            current-index: root.conn-mode == 0 ? 1 : (root.conn-mode == 1 ? 2 : 0);
+            selected(value) => {
+                if value == "Ручной прокси" { root.conn-mode = 0; }
+                if value == "Системный прокси Windows" { root.conn-mode = 1; }
+            }
+        }
+    }
+    if root.advanced : SettingRow {
+        label: "Порт прокси";
+        desc: "Локальный порт. Меняйте, только если он занят другой программой.";
+        NumberField { width: 110px; minimum: 1; maximum: 65535; value <=> root.port; }
+    }
+    if root.advanced : SettingRow {
+        label: "Доступ из локальной сети";
+        desc: "Другие устройства вашей сети смогут использовать этот VPN.";
+        ToggleSwitch { on: root.allow-lan; toggled => { root.allow-lan = !root.allow-lan; } }
+    }
+}
+
+// section 2: TUN (whole-computer mode) options in plain language
+export component TunSection inherits VerticalLayout {
+    in-out property <int> conn-mode: 0;
+    in-out property <int> tun-mtu: 9000;
+    in-out property <bool> tun-ipv6: false;
+    in-out property <bool> tun-strict-route: true;
+    in-out property <bool> tun-bypass-private: true;
+    in-out property <bool> tun-auto-route: true;
+    in-out property <string> tun-stack: "mixed";
+    in-out property <string> tun-address: "172.19.0.1/30";
+    in property <bool> advanced: false;
+    in property <bool> elevated: false;
+    callback restart-elevated();
+
+    spacing: 4px;
+
+    if root.conn-mode < 2 : Rectangle {
+        height: 40px;
+        border-radius: 8px;
+        background: Theme.fill-subtle;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 8px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: "Эти настройки действуют в режиме «Весь компьютер»";
+                font-size: 11px;
+                color: Theme.text-hint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TestBtn {
+                width: 150px;
+                y: (parent.height - self.height) / 2;
+                label: "Включить режим TUN";
+                highlighted: true;
+                clicked => { root.conn-mode = 2; }
+            }
+        }
+    }
+    if root.conn-mode >= 2 && !root.elevated : AdminWarning {
+        restart => { root.restart-elevated(); }
+    }
+
+    SettingRow {
+        label: "Защита от утечек";
+        desc: "Блокирует трафик, который пытается обойти VPN. Рекомендуется не выключать.";
+        ToggleSwitch { on: root.tun-strict-route; toggled => { root.tun-strict-route = !root.tun-strict-route; } }
+    }
+    SettingRow {
+        label: "Не трогать локальную сеть";
+        desc: "Принтеры, роутер и локальные адреса работают как обычно, мимо VPN.";
+        ToggleSwitch { on: root.tun-bypass-private; toggled => { root.tun-bypass-private = !root.tun-bypass-private; } }
+    }
+    SettingRow {
+        label: "IPv6";
+        desc: "Включайте, если провайдер поддерживает IPv6. Если сайты не открываются — выключите.";
+        ToggleSwitch { on: root.tun-ipv6; toggled => { root.tun-ipv6 = !root.tun-ipv6; } }
+    }
+    SettingRow {
+        label: "Размер пакетов (MTU)";
+        desc: "«Рекомендуется» подходит большинству сетей.";
+        Picker {
+            width: 190px;
+            model: ["Рекомендуется (9000)", "Стандарт (1500)", "Свой размер"];
+            current-index: root.tun-mtu == 9000 ? 0 : (root.tun-mtu == 1500 ? 1 : 2);
+            selected(str) => {
+                if str == "Рекомендуется (9000)" { root.tun-mtu = 9000; }
+                else if str == "Стандарт (1500)" { root.tun-mtu = 1500; }
+                else if root.tun-mtu == 9000 || root.tun-mtu == 1500 { root.tun-mtu = 1400; }
+            }
+        }
+    }
+    if root.advanced || (root.tun-mtu != 9000 && root.tun-mtu != 1500) : SettingRow {
+        label: "Свой размер MTU";
+        desc: "Точное значение в байтах (1000–10000).";
+        NumberField { width: 110px; minimum: 1000; maximum: 10000; value <=> root.tun-mtu; }
+    }
+    if root.advanced : SettingRow {
+        label: "Обработка трафика (стек)";
+        desc: "Смешанный — рекомендуется. Системный быстрее, gvisor совместимее.";
+        Picker {
+            width: 190px;
+            model: ["Смешанный (рекомендуется)", "Системный (быстрее)", "Совместимый (gvisor)"];
+            current-index: root.tun-stack == "system" ? 1 : (root.tun-stack == "gvisor" ? 2 : 0);
+            selected(str) => {
+                if str == "Системный (быстрее)" { root.tun-stack = "system"; }
+                else if str == "Совместимый (gvisor)" { root.tun-stack = "gvisor"; }
+                else { root.tun-stack = "mixed"; }
+            }
+        }
+    }
+    if root.advanced : SettingRow {
+        label: "Автоматические маршруты";
+        desc: "AUVPN сам настраивает маршруты Windows. Не выключайте без необходимости.";
+        ToggleSwitch { on: root.tun-auto-route; toggled => { root.tun-auto-route = !root.tun-auto-route; } }
+    }
+    if root.advanced : SettingRow {
+        label: "Адрес виртуальной сети";
+        desc: "Меняйте только при конфликте с вашей сетью.";
+        TextField { width: 150px; text <=> root.tun-address; }
+    }
+}

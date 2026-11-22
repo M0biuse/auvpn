@@ -1,0 +1,278 @@
+// AUVPN — Settings window shell: fixed 744x420, left nav + right panel,
+// Simple/Advanced toggle, explicit Apply. Section bodies live in
+// settings_conn.slint (Connection/TUN) and settings_misc.slint (the rest).
+
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { AppsPicker, AppRow } from "apps.slint";
+export { AppRow }
+import { TestBtn, ToggleSwitch, NavBtn } from "widgets.slint";
+import { ConnectionSection, TunSection } from "settings_conn.slint";
+import { GeneralSection, RoutingSection, DnsSection, SubscriptionSection, CoreSection, SecuritySection, InterfaceSection } from "settings_misc.slint";
+
+export component SettingsWindow inherits Window {
+    in-out property <[string]> routing-rules;
+    in-out property <[string]> rule-summaries;
+    in-out property <string> rule-error;
+    in-out property <string> rule-value;
+    in-out property <int> rule-kind;
+    in-out property <int> rule-action;
+    in-out property <int> rule-index: -1;
+    callback rule-command(int, int);
+    in-out property <string> direct-dns: "local";
+    in-out property <string> bootstrap-dns: "local";
+    in-out property <bool> dns-cache: true;
+    title: "AUVPN — настройки";
+    // fixed size: never depends on data (same rule as the other popups)
+    width: 744px;
+    height: 420px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    property <int> section: 0;
+    in property <bool> connected: false;
+    in-out property <bool> advanced-mode: false;
+
+    // general
+    in-out property <bool> autostart: false;
+    in-out property <bool> start-minimized: false;
+    in-out property <bool> close-to-tray: true;
+    // connection
+    in-out property <int> conn-mode: 0;        // 0 proxy, 1 system proxy, 2 tun
+    in-out property <int> port: 2080;
+    in-out property <bool> allow-lan: false;
+    // tun
+    in-out property <int> tun-mtu: 9000;
+    in-out property <bool> tun-ipv6: false;
+    in-out property <bool> tun-strict-route: true;
+    in-out property <string> tun-stack: "mixed";
+    in-out property <bool> tun-bypass-private: true;
+    in-out property <bool> tun-auto-route: true;
+    in-out property <string> tun-address: "172.19.0.1/30";
+    // admin rights (for TUN): checked by Rust when the window opens
+    in property <bool> elevated: false;
+    // routing
+    in-out property <bool> bypass-lan: true;
+    in-out property <bool> bypass-ru: false;
+    in-out property <bool> block-ads: false;
+    in-out property <string> routing-direct-domains: "";
+    // dns
+    in-out property <string> remote-dns: "";
+    in-out property <string> dns-strategy: "prefer_ipv4";
+    in-out property <bool> fakeip: false;
+    // subscription
+    in-out property <bool> sub-auto-update: true;
+    in-out property <int> sub-interval: 60;
+    in-out property <string> sub-user-agent: "";
+    // core
+    in-out property <string> log-level: "info";
+    in-out property <string> urltest-interval: "3m";
+    in-out property <int> urltest-tolerance: 50;
+    in-out property <bool> sniff: false;
+    in-out property <bool> cache-file: false;
+    in-out property <bool> ntp: false;
+    // security
+    in property <string> security-warning;
+    in-out property <bool> kill-switch: false;
+    in-out property <bool> allow-insecure: false;
+    in-out property <string> cert-store: "system";
+    // interface
+    in-out property <string> theme: "dark";
+    in-out property <string> accent: "green";
+
+    in-out property <[string]> selected-apps;
+    in-out property <[string]> selected-browsers;
+    in property <[AppRow]> app-rows;
+    in-out property <bool> apps-open: false;
+    in-out property <bool> browsers-only: false;
+    in property <string> discovery-status: "";
+    callback discover-apps(bool);
+    callback toggle-app(int);
+    callback save-apps();
+    callback apply-settings();
+    callback restart-elevated();
+
+    if root.apps-open : AppsPicker {
+        x: 12px; y: 8px; width: 720px; height: 404px;
+        rows: root.app-rows;
+        browsers: root.browsers-only;
+        status: root.discovery-status;
+        toggle(i) => { root.toggle-app(i); }
+        save => { root.save-apps(); }
+        cancel => { root.apps-open = false; }
+    }
+    Rectangle {
+        visible: !root.apps-open;
+        width: 100%;
+        height: 100%;
+        border-radius: 12px;
+        background: Theme.bg-window;
+        border-width: 1px;
+        border-color: Theme.hairline;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            // header
+            HorizontalLayout {
+                height: 28px;
+                spacing: 8px;
+                Text {
+                    text: "Настройки";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Theme.text-strong;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "Расширенные";
+                    font-size: 11px;
+                    color: Theme.text-hint;
+                    vertical-alignment: center;
+                }
+                ToggleSwitch {
+                    height: 20px;
+                    on: root.advanced-mode;
+                    toggled => { root.advanced-mode = !root.advanced-mode; }
+                }
+                Rectangle {
+                    width: 8px; height: 8px; border-radius: 4px;
+                    background: root.connected ? Theme.accent : Theme.bg-neutral;
+                }
+                TestBtn {
+                    width: 110px;
+                    label: "Применить";
+                    highlighted: true;
+                    clicked => { root.apply-settings(); }
+                }
+            }
+
+            // body: left nav + right panel
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 10px;
+
+                VerticalLayout {
+                    width: 168px;
+                    spacing: 2px;
+                    NavBtn { label: "Общие"; active: root.section == 0; clicked => { root.section = 0; } }
+                    NavBtn { label: "Подключение"; active: root.section == 1; clicked => { root.section = 1; } }
+                    NavBtn { label: "TUN"; active: root.section == 2; clicked => { root.section = 2; } }
+                    NavBtn { label: "Маршрутизация"; active: root.section == 3; clicked => { root.section = 3; } }
+                    NavBtn { label: "DNS"; active: root.section == 4; clicked => { root.section = 4; } }
+                    NavBtn { label: "Подписка"; active: root.section == 5; clicked => { root.section = 5; } }
+                    NavBtn { label: "Ядро"; active: root.section == 6; clicked => { root.section = 6; } }
+                    NavBtn { label: "Безопасность"; active: root.section == 7; clicked => { root.section = 7; } }
+                    NavBtn { label: "Интерфейс"; active: root.section == 8; clicked => { root.section = 8; } }
+                    Rectangle { vertical-stretch: 1; }
+                }
+
+                // ScrollView (not Flickable): gives the content the full
+                // viewport width so rows fill the panel and never collapse
+                // to their minimum width; scrolls vertically when tall.
+                sv := ScrollView {
+                    horizontal-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: sv.width;
+                    VerticalLayout {
+                        width: sv.width;
+                        alignment: start;
+                        spacing: 6px;
+                        padding-right: 8px;
+
+                        if root.section == 0 : GeneralSection {
+                            autostart <=> root.autostart;
+                            start-minimized <=> root.start-minimized;
+                            close-to-tray <=> root.close-to-tray;
+                        }
+                        if root.section == 1 : ConnectionSection {
+                            discover-apps(b) => { root.discover-apps(b); }
+                            conn-mode <=> root.conn-mode;
+                            port <=> root.port;
+                            allow-lan <=> root.allow-lan;
+                            advanced: root.advanced-mode;
+                            elevated: root.elevated;
+                            restart-elevated => { root.restart-elevated(); }
+                        }
+                        if root.section == 2 : TunSection {
+                            conn-mode <=> root.conn-mode;
+                            tun-mtu <=> root.tun-mtu;
+                            tun-ipv6 <=> root.tun-ipv6;
+                            tun-strict-route <=> root.tun-strict-route;
+                            tun-bypass-private <=> root.tun-bypass-private;
+                            tun-auto-route <=> root.tun-auto-route;
+                            tun-stack <=> root.tun-stack;
+                            tun-address <=> root.tun-address;
+                            advanced: root.advanced-mode;
+                            elevated: root.elevated;
+                            restart-elevated => { root.restart-elevated(); }
+                        }
+                        if root.section == 3 : RoutingSection {
+                            rules <=> root.routing-rules;
+                            rule-error <=> root.rule-error;
+                            summaries <=> root.rule-summaries;
+                            rule-value <=> root.rule-value;
+                            rule-kind <=> root.rule-kind;
+                            rule-action <=> root.rule-action;
+                            rule-index <=> root.rule-index;
+                            command(c, i) => { root.rule-command(c, i); }
+                            bypass-lan <=> root.bypass-lan;
+                            bypass-ru <=> root.bypass-ru;
+                            block-ads <=> root.block-ads;
+                            direct-domains <=> root.routing-direct-domains;
+                            advanced: root.advanced-mode;
+                        }
+                        if root.section == 4 : DnsSection {
+                            remote-dns <=> root.remote-dns;
+                            dns-strategy <=> root.dns-strategy;
+                            fakeip <=> root.fakeip;
+                            advanced: root.advanced-mode;
+                            direct-dns <=> root.direct-dns;
+                            bootstrap-dns <=> root.bootstrap-dns;
+                            dns-cache <=> root.dns-cache;
+                        }
+                        if root.section == 5 : SubscriptionSection {
+                            sub-auto-update <=> root.sub-auto-update;
+                            sub-interval <=> root.sub-interval;
+                            sub-user-agent <=> root.sub-user-agent;
+                            advanced: root.advanced-mode;
+                        }
+                        if root.section == 6 : CoreSection {
+                            log-level <=> root.log-level;
+                            urltest-interval <=> root.urltest-interval;
+                            urltest-tolerance <=> root.urltest-tolerance;
+                            sniff <=> root.sniff;
+                            cache-file <=> root.cache-file;
+                            ntp <=> root.ntp;
+                            advanced: root.advanced-mode;
+                        }
+                        if root.section == 7 : SecuritySection {
+                            warning: root.security-warning;
+                            kill-switch <=> root.kill-switch;
+                            allow-insecure <=> root.allow-insecure;
+                            cert-store <=> root.cert-store;
+                            advanced: root.advanced-mode;
+                        }
+                        if root.section == 8 : InterfaceSection {
+                            theme <=> root.theme;
+                            accent <=> root.accent;
+                        }
+                    }
+                }
+            }
+
+            // footer hint
+            Text {
+                height: 18px;
+                text: "«Применить» сохраняет настройки; изменения ядра перезапускают туннель";
+                font-size: 11px;
+                color: Theme.text-faint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

@@ -1,0 +1,265 @@
+// AUVPN — Status popup: logs / connections / traffic graph tabs. Fixed 744x420.
+
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct StatusLog {
+    level: int,
+    text: string,
+}
+
+export struct StatusConn {
+    domain: string,
+    process: string,
+    protocol: string,
+    outbound: string,
+    traffic: string,
+    speed: string,
+}
+
+component TabBtn inherits Rectangle {
+    in property <string> label;
+    in property <string> commands;
+    in property <bool> active: false;
+    callback clicked();
+    width: 128px;
+    height: 28px;
+    border-radius: 8px;
+    background: root.active ? Theme.fill-active : (ta.has-hover ? Theme.fill-rest : transparent);
+    HorizontalLayout {
+        spacing: 6px;
+        padding-left: 10px;
+        padding-right: 10px;
+        Path {
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: root.commands;
+            fill: transparent;
+            stroke: root.active ? Theme.text-strong : Theme.text-muted;
+            stroke-width: 1.3px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: root.active ? 600 : 400;
+            color: root.active ? Theme.text-strong : Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component StatusWindow inherits Window {
+    title: "AUVPN — статус";
+    width: 744px;
+    height: 420px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    property <int> tab: 1; // 0 = logs, 1 = connections, 2 = graph
+    in property <[StatusLog]> logs;
+    in property <[StatusConn]> conns;
+    in property <string> up-path: "";
+    in property <string> down-path: "";
+    in property <string> down-fill: "";
+    in property <string> up-now: "—";
+    in property <string> down-now: "—";
+    in property <string> scale-label: "";
+    in property <bool> connected: false;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 12px;
+        background: Theme.bg-window;
+        border-width: 1px;
+        border-color: Theme.hairline;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                height: 28px;
+                spacing: 4px;
+                TabBtn {
+                    label: "Логи";
+                    active: root.tab == 0;
+                    commands: "M14 3v4a1 1 0 0 0 1 1h4 M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z M9 9l1 0 M9 13l6 0 M9 17l6 0";
+                    clicked => { root.tab = 0; }
+                }
+                TabBtn {
+                    label: "Подключения";
+                    active: root.tab == 1;
+                    commands: "M9 15l6 -6 M11 6l.463 -.536a5 5 0 0 1 7.071 7.072l-.534 .464 M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463";
+                    clicked => { root.tab = 1; }
+                }
+                TabBtn {
+                    label: "График";
+                    active: root.tab == 2;
+                    commands: "M4 19l16 0 M4 15l4 -6l4 2l4 -5l4 4";
+                    clicked => { root.tab = 2; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: 8px; height: 8px; border-radius: 4px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.connected ? Theme.accent : Theme.bg-neutral;
+                }
+                Text {
+                    width: 110px;
+                    text: root.connected ? "ядро активно" : "нет подключения";
+                    font-size: 11px;
+                    color: root.connected ? Theme.accent : Theme.text-faint;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                }
+            }
+
+            // tab 0: logs, newest first.
+            // `if` (not `visible`): hidden elements must leave the layout,
+            // otherwise all three tabs split the window height between them.
+            if root.tab == 0 : ListView {
+                vertical-stretch: 1;
+                for line in root.logs: Rectangle {
+                    height: 20px;
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: line.text;
+                        font-size: 11px;
+                        font-family: "Consolas";
+                        color: line.level == 2 ? Theme.danger : (line.level == 1 ? Theme.warning : Theme.text-hint);
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // tab 1: live connections
+            if root.tab == 1 : VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 4px;
+                HorizontalLayout {
+                    height: 22px;
+                    Text { width: 170px; text: "Домен"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                    Text { width: 120px; text: "Процесс"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                    Text { width: 70px; text: "Протокол"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                    Text { width: 130px; text: "Outbound"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                    Text { width: 90px; text: "Трафик"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                    Text { width: 100px; text: "Скорость"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for c in root.conns: Rectangle {
+                        height: 30px;
+                        border-radius: 6px;
+                        background: c-ta.has-hover ? Theme.fill-faint : transparent;
+                        c-ta := TouchArea { width: 100%; height: 100%; }
+                        HorizontalLayout {
+                            y: 2px;
+                            height: 26px;
+                            Text { width: 170px; text: c.domain; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; overflow: elide; }
+                            Text { width: 120px; text: c.process; font-size: 12px; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                            Text { width: 70px; text: c.protocol; font-size: 12px; color: Theme.text-muted; vertical-alignment: center; }
+                            Text { width: 130px; text: c.outbound; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; overflow: elide; }
+                            Text { width: 90px; text: c.traffic; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                            Text { width: 100px; text: c.speed; font-size: 12px; color: c.speed == "—" ? Theme.text-faint : Theme.accent; vertical-alignment: center; }
+                        }
+                    }
+                }
+                if root.conns.length == 0 : Text {
+                    height: 24px;
+                    text: root.connected ? "Нет активных соединений" : "Ядро не запущено";
+                    font-size: 12px;
+                    color: Theme.text-faint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            // tab 2: rolling 60s traffic graph
+            if root.tab == 2 : VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 6px;
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 14px;
+                    Text { text: "↓ " + root.down-now; font-size: 12px; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
+                    Text { text: "↑ " + root.up-now; font-size: 12px; font-weight: 600; color: Theme.info; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: "шкала: " + root.scale-label; font-size: 11px; color: Theme.text-faint; vertical-alignment: center; }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+                    background: Theme.bg-graph;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.fill-faint;
+                    clip: true;
+                    Rectangle { y: parent.height * 0.25; width: 100%; height: 1px; background: Theme.fill-grid; }
+                    Rectangle { y: parent.height * 0.5; width: 100%; height: 1px; background: Theme.fill-grid; }
+                    Rectangle { y: parent.height * 0.75; width: 100%; height: 1px; background: Theme.fill-grid; }
+                    // paths scale to the plot area via the viewbox (696x250 logical)
+                    Path {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px;
+                        height: parent.height - 16px;
+                        viewbox-width: 696;
+                        viewbox-height: 250;
+                        commands: root.down-fill;
+                        fill: Theme.accent-fill;
+                        stroke: transparent;
+                    }
+                    Path {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px;
+                        height: parent.height - 16px;
+                        viewbox-width: 696;
+                        viewbox-height: 250;
+                        commands: root.down-path;
+                        fill: transparent;
+                        stroke: Theme.accent;
+                        stroke-width: 1.5px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                    }
+                    Path {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px;
+                        height: parent.height - 16px;
+                        viewbox-width: 696;
+                        viewbox-height: 250;
+                        commands: root.up-path;
+                        fill: transparent;
+                        stroke: Theme.info;
+                        stroke-width: 1.5px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                    }
+                }
+                Text {
+                    height: 18px;
+                    text: "Последние 60 секунд · зелёный — загрузка, голубой — отдача";
+                    font-size: 11px;
+                    color: Theme.text-faint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,295 @@
+// AUVPN — Servers popup: live ping/speed/traffic list, per-row tests,
+// manual pin + auto mode. Fixed 744x518 (never depends on row count).
+
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import { TestBtn } from "widgets.slint";
+
+export struct ServerRow {
+    tag: string,
+    address: string,
+    name: string,
+    ping: string,
+    ping-ms: int,
+    speed: string,
+    traffic: string,
+    active: bool,
+    testing-ping: bool,
+    testing-speed: bool,
+}
+
+// compact text button (header: test everything / auto mode)
+// small icon button (row: test this server only)
+component IconTestBtn inherits Rectangle {
+    in property <string> commands;
+    in property <bool> disabled: false;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: ta.has-hover && !root.disabled ? Theme.fill-strong : Theme.fill-rest;
+    opacity: root.disabled ? 0.4 : 1;
+    Path {
+        width: 14px;
+        height: 14px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands;
+        fill: transparent;
+        stroke: Theme.text-muted;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    ta := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// auto-mode toggle: letter "А" inside circular arrows; green only when auto is on
+component AutoBtn inherits Rectangle {
+    in property <bool> on: false;
+    callback clicked();
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    background: root.on ? Theme.accent-soft : (ta.has-hover ? Theme.fill-strong : Theme.fill-rest);
+    border-width: root.on ? 1px : 0px;
+    border-color: Theme.accent-border;
+    Path {
+        width: 22px;
+        height: 22px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4 M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4";
+        fill: transparent;
+        stroke: root.on ? Theme.accent : Theme.text-muted;
+        stroke-width: 1.5px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+    Text {
+        text: "А";
+        font-size: 9px;
+        font-weight: 700;
+        color: root.on ? Theme.accent : Theme.text-muted;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ServerWindow inherits Window {
+    title: "AUVPN — серверы";
+    // fixed size: never depends on the row count (list prunes/sorts live)
+    width: 744px;
+    height: 518px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    in property <bool> startup-running: false;
+    in property <string> startup-text: "";
+    in property <int> startup-done: 0;
+    in property <int> startup-total: 0;
+    in property <[ServerRow]> rows;
+    in property <bool> any-testing: false;
+    in property <int> progress-kind: 0;   // 0 idle, 1 ping, 2 speed
+    in property <int> progress-done: 0;
+    in property <int> progress-total: 0;
+    in property <string> active-name: "";
+    in property <bool> auto-mode: true;
+    in property <string> pinned-tag: "";
+    in property <string> auto-tag: "";
+    // single source of truth for the highlight: manual pin wins over the live
+    // auto choice, so switching never shows two selected rows at once
+    property <string> selected-tag: root.pinned-tag != "" ? root.pinned-tag : root.auto-tag;
+
+    callback ping-all();
+    callback speed-all();
+    callback ping-one(string);
+    callback speed-one(string);
+    callback select-server(string);
+    callback toggle-auto();
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 12px;
+        background: Theme.bg-window;
+        border-width: 1px;
+        border-color: Theme.hairline;
+
+        // live test progress: thin bar along the top edge
+        Rectangle {
+            visible: root.progress-kind != 0 && root.progress-total > 0;
+            x: 0;
+            y: 0;
+            height: 3px;
+            width: parent.width * root.progress-done / root.progress-total;
+            background: root.progress-kind == 1 ? Theme.accent : Theme.info;
+            border-radius: 2px;
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+
+            Text {
+                visible: root.startup-text != "";
+                text: root.startup-text;
+                color: Theme.text-hint;
+                font-size: 11px;
+                overflow: elide;
+            }
+            Rectangle {
+                visible: root.startup-running && root.startup-total > 0;
+                height: 3px;
+                background: Theme.hairline;
+                Rectangle {
+                    height: 3px;
+                    width: parent.width * root.startup-done / Math.max(1, root.startup-total);
+                    background: Theme.accent;
+                }
+            }
+            HorizontalLayout {
+                height: 24px;
+                Text { width: 150px; text: "Адрес"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                Text { width: 150px; text: "Название"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                Text { width: 70px; text: "Пинг"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                Text { width: 100px; text: "Скорость"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                Text { width: 90px; text: "Трафик"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
+                HorizontalLayout {
+                    width: 160px;
+                    spacing: 6px;
+                    TestBtn {
+                        width: 66px;
+                        label: root.progress-kind == 1 ? "" + root.progress-done + "/" + root.progress-total : "Пинг всех";
+                        disabled: root.any-testing;
+                        clicked => { root.ping-all(); }
+                    }
+                    TestBtn {
+                        width: 88px;
+                        label: root.progress-kind == 2 ? "" + root.progress-done + "/" + root.progress-total : "Скорость всех";
+                        disabled: root.any-testing;
+                        clicked => { root.speed-all(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                height: 26px;
+                spacing: 6px;
+                Rectangle {
+                    width: 8px; height: 8px; border-radius: 4px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.active-name == "" ? Theme.bg-neutral : Theme.accent;
+                }
+                Text {
+                    width: 52px;
+                    text: "Выбран:";
+                    font-size: 11px;
+                    color: Theme.text-hint;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.active-name == "" ? "нет подключения" : root.active-name;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: root.active-name == "" ? Theme.text-faint : Theme.accent;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    width: 58px;
+                    text: root.auto-mode ? "авто" : "вручную";
+                    font-size: 11px;
+                    color: root.auto-mode ? Theme.text-hint : Theme.warning;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                }
+                AutoBtn {
+                    on: root.auto-mode;
+                    clicked => { root.toggle-auto(); }
+                }
+            }
+
+            ListView {
+                vertical-stretch: 1;
+                for row in root.rows: Rectangle {
+                    // selected = the single authoritative tag (manual pin or live auto choice)
+                    property <bool> sel: row.tag == root.selected-tag;
+                    height: 36px;
+                    border-radius: 8px;
+                    background: sel ? Theme.accent-soft : (row-ta.has-hover ? Theme.fill-faint : transparent);
+                    border-width: sel ? 1px : 0px;
+                    border-color: Theme.accent-ring;
+                    // click anywhere on the row = pin this server; the test
+                    // icon buttons sit on top and consume their own clicks
+                    row-ta := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.select-server(row.tag); }
+                    }
+                    HorizontalLayout {
+                        y: 3px;
+                        height: 30px;
+                        Text { width: 150px; text: row.address; font-size: 12px; color: sel ? Theme.text-strong : Theme.text-secondary; vertical-alignment: center; overflow: elide; }
+                        HorizontalLayout {
+                            width: 150px;
+                            spacing: 6px;
+                            Rectangle {
+                                width: 8px; height: 8px; border-radius: 4px;
+                                y: (parent.height - self.height) / 2;
+                                background: sel ? Theme.accent : Theme.bg-neutral;
+                            }
+                            Text {
+                                width: 136px;
+                                text: row.name;
+                                font-size: 12px;
+                                font-weight: sel ? 600 : 400;
+                                color: sel ? Theme.text-strong : Theme.text-secondary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            width: 70px;
+                            text: row.testing-ping ? "…" : row.ping;
+                            font-size: 12px;
+                            color: row.ping-ms < 0 ? Theme.text-faint : (row.ping-ms < 150 ? Theme.accent : (row.ping-ms < 400 ? Theme.warning : Theme.danger));
+                            vertical-alignment: center;
+                        }
+                        Text { width: 100px; text: row.testing-speed ? "…" : row.speed; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                        Text { width: 90px; text: row.traffic; font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+                        HorizontalLayout {
+                            width: 160px;
+                            spacing: 6px;
+                            IconTestBtn {
+                                commands: "M3 12h4l3 8l4 -16l3 8h4";
+                                disabled: row.testing-ping;
+                                clicked => { root.ping-one(row.tag); }
+                            }
+                            IconTestBtn {
+                                commands: "M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2 M7 11l5 5l5 -5 M12 4v12";
+                                disabled: row.testing-speed;
+                                clicked => { root.speed-one(row.tag); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

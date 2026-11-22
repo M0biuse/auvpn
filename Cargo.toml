@@ -1,0 +1,33 @@
+[package]
+name = "auvpn"
+version = "0.1.0"
+edition = "2021"
+description = "AUVPN — Windows VPN client (Slint UI + sing-box core)"
+license = "AGPL-3.0-only"
+
+[dependencies]
+slint = { version = "1", features = ["raw-window-handle-06"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+anyhow = "1"
+raw-window-handle = "0.6"
+base64 = "0.22"
+url = "2"
+percent-encoding = "2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Rpc", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Services", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security_Authorization"] }
+
+[[bin]]
+name = "guard_service"
+path = "src/guard_service.rs"
+
+[features]
+# Live-reload UI: cargo build --features live (+ $env:SLINT_LIVE_PREVIEW="1")
+live = ["slint/live-preview"]
+
+[build-dependencies]
+slint-build = "1"
+
+[profile.release]
+lto = true
+strip = true

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="AUVPN logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1c1c22"/>
+      <stop offset="1" stop-color="#232327"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3ad86a"/>
+      <stop offset="1" stop-color="#25a24a"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#bg)"/>
+  <!-- shield: trust + protection -->
+  <path d="M256 96 L392 148 V272 C392 356 330 414 256 440 C182 414 120 356 120 272 V148 Z"
+        fill="none" stroke="url(#accent)" stroke-width="22" stroke-linejoin="round"/>
+  <!-- tunnel chevrons: private routing -->
+  <path d="M206 214 L256 264 L306 214" fill="none" stroke="#f2f2f5" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M206 286 L256 336 L306 286" fill="none" stroke="#f2f2f5" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+</svg>

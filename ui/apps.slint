@@ -1,0 +1,97 @@
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Chip, TestBtn } from "widgets.slint";
+export struct AppRow { path: string, name: string, icon: image, selected: bool, running: bool, browser: bool, running-slot: int, installed-slot: int, running-count: int, installed-count: int }
+component AppCell inherits Rectangle {
+    in property <AppRow> app;
+    callback toggle();
+    callback inspect(string);
+    width: 96px;
+    height: 88px;
+    border-radius: 6px;
+    border-width: focus.has-focus ? 2px : 1px;
+    border-color: focus.has-focus ? Theme.text-strong : (root.app.selected ? Theme.accent : Theme.hairline);
+    background: touch.pressed ? Theme.fill-strong : (root.app.selected ? Theme.accent-soft : (touch.has-hover ? Theme.fill-rest : Theme.fill-subtle));
+    accessible-role: checkbox;
+    accessible-label: root.app.name + " — " + root.app.path;
+    accessible-checked: root.app.selected;
+    forward-focus: focus;
+    Image { x: 20px; y: 6px; width: 56px; height: 56px; source: root.app.icon; image-fit: contain; }
+    if root.app.icon.width == 0 : Rectangle {
+        x: 20px; y: 6px; width: 56px; height: 56px;
+        border-radius: 4px; background: Theme.bg-neutral; border-width: 1px; border-color: Theme.text-hint;
+        Text { text: "EXE"; color: Theme.text; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    if root.app.selected : Text {
+        x: 80px; y: 4px; width: 12px; height: 14px;
+        text: "✓"; color: Theme.accent; font-size: 12px; horizontal-alignment: center;
+    }
+    Text { x: 4px; y: 66px; width: 88px; height: 18px; text: root.app.name; overflow: elide; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; font-size: 11px; }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" { root.toggle(); return accept; }
+            return reject;
+        }
+        changed has-focus => { if self.has-focus { root.inspect(root.app.path); } }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); root.toggle(); }
+        changed has-hover => { if self.has-hover { root.inspect(root.app.path); } }
+    }
+}
+export component AppsPicker inherits Rectangle {
+    in property <[AppRow]> rows;
+    in property <bool> browsers: false;
+    in property <string> status;
+    property <int> tab: 0;
+    property <string> inspected;
+    property <int> columns: max(1, floor((root.width - 36px) / 100px));
+    property <int> visible-count: root.rows.length == 0 ? 0 : (root.tab == 0 ? root.rows[0].running-count : root.rows[0].installed-count);
+    callback toggle(int);
+    callback save();
+    callback cancel();
+    background: Theme.bg-picker;
+    border-radius: 10px;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        // Only the viewport grows; header, tabs and footer keep their fixed heights.
+        alignment: stretch;
+        Text { height: 18px; text: root.browsers ? "Выберите браузеры" : "Выберите приложения"; color: Theme.text-strong; font-size: 14px; }
+        Text { height: 16px; text: "Выбранные через VPN, остальные напрямую. Требуются TUN и права администратора."; overflow: elide; color: Theme.text-hint; font-size: 11px; }
+        HorizontalLayout {
+            spacing: 8px;
+            Chip { label: "Запущенные"; selected: root.tab == 0; clicked => { root.tab = 0; root.inspected = ""; grid.content-y = 0px; } }
+            Chip { label: "Установленные"; selected: root.tab == 1; clicked => { root.tab = 1; root.inspected = ""; grid.content-y = 0px; } }
+        }
+        grid := ScrollView {
+            min-height: 0px;
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.width;
+            content-height: max(self.height, ceil(root.visible-count / root.columns) * 92px);
+            for app[i] in root.rows: AppCell {
+                property <int> slot: root.tab == 0 ? app.running-slot : app.installed-slot;
+                visible: self.slot >= 0;
+                x: mod(self.slot, root.columns) * 100px;
+                y: floor(self.slot / root.columns) * 92px;
+                app: app;
+                toggle => { root.toggle(i); }
+                inspect(path) => {
+                    root.inspected = path;
+                    if self.y + grid.content-y < 0px { grid.content-y = -self.y; }
+                    if self.y + self.height + grid.content-y > grid.height { grid.content-y = grid.height - self.y - self.height; }
+                }
+            }
+        }
+        Text { height: 16px; text: root.inspected; overflow: elide; color: Theme.text; font-size: 10px; accessible-label: root.inspected; }
+        Text { height: root.status == "" ? 0px : 14px; text: root.status; overflow: elide; color: Theme.text-hint; font-size: 10px; accessible-label: root.status + " DNS Windows может быть общим."; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle { horizontal-stretch: 1; }
+            TestBtn { width: 72px; label: "Отмена"; clicked => { root.cancel(); } }
+            TestBtn { width: 132px; label: "Сохранить выбор"; highlighted: true; clicked => { root.save(); } }
+        }
+    }
+}

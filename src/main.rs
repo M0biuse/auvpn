@@ -1,0 +1,469 @@
+#![windows_subsystem = "windows"]
+
+slint::include_modules!();
+
+mod config;
+mod core;
+mod security;
+mod wfp;
+mod core_job;
+mod settings_transaction;
+mod dock;
+mod elevate;
+mod fetch;
+mod panel;
+mod parse;
+mod scenarios;
+mod settings;
+mod settings_ui;
+mod servers_ui;
+mod status;
+mod tester;
+mod startup;
+mod theme;
+mod win;
+mod worker;
+
+use raw_window_handle::HasWindowHandle;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Extract the Win32 HWND from a Slint window (None before it is shown).
+fn hwnd_of(win: &slint::Window) -> Option<win::Hwnd> {
+    let wh = win.window_handle();
+    let handle = wh.window_handle().ok()?;
+    match handle.as_raw() {
+        raw_window_handle::RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    settings::init();
+    config::init();
+    let ui = MainWindow::new()?;
+    let weak = ui.as_weak();
+    let servers_win = ServerWindow::new()?;
+    servers_win.set_pinned_tag(config::selection().unwrap_or_default().into());
+    let (tx, rx) = mpsc::channel::<panel::Snapshot>();
+    let panel_open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tests = panel::new_tests();
+    let prog = panel::new_progress();
+    let test_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (tx_test, rx_test) = mpsc::channel::<panel::TestCmd>();
+    tester::spawn_tester(rx_test, tests.clone(), prog.clone(), test_stop.clone());
+    panel::spawn_poll(tx, panel_open.clone(), tests.clone(), prog.clone());
+
+    // status popup: logs / connections / graph
+    let status_win = StatusWindow::new()?;
+    let status_open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (tx_status, rx_status) = mpsc::channel::<status::StatusSnapshot>();
+    status::spawn_poll(tx_status, status_open.clone());
+    let _status_timer = status::wire_timer(&status_win, rx_status);
+
+
+    // home popup: scenario presets
+    let home_win = HomeWindow::new()?;
+    let home_open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // settings popup: sectioned editor, explicit Apply
+    let settings_win = SettingsWindow::new()?;
+    settings_ui::to_ui(&settings_win, &settings::get());
+    settings_win.set_elevated(elevate::is_elevated());
+    // paint the chosen theme/accent into every window's Theme global
+    theme::apply(
+        &settings::get(),
+        &weak,
+        &servers_win.as_weak(),
+        &status_win.as_weak(),
+        &home_win.as_weak(),
+        &settings_win.as_weak(),
+    );
+    let settings_open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let (tx_cmd, rx_cmd) = mpsc::channel::<worker::Command>();
+
+    let _rows_timer = servers_ui::wire(&servers_win, rx, tx_test.clone(), tx_cmd.clone());
+
+    let startup = startup::spawn(&tests);
+    let startup_timer = slint::Timer::default();
+    {
+        let mw = weak.clone();
+        let pw = servers_win.as_weak();
+        startup_timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+            let s = startup::snapshot();
+            if let Some(m) = mw.upgrade() {
+                m.set_startup_running(s.running);
+                m.set_startup_text(s.text.clone().into());
+            }
+            if let Some(p) = pw.upgrade() {
+                p.set_startup_text(s.text.into());
+                p.set_startup_done(s.done as i32);
+                p.set_startup_total(s.total as i32);
+                p.set_startup_running(s.running);
+            }
+        });
+    }
+    let worker = worker::spawn(weak.clone(), tests.clone(), rx_cmd);
+
+    let click_tx = tx_cmd.clone();
+    let click_weak = weak.clone();
+    let click_stop = test_stop.clone();
+    let toggle_panel = {
+        let pw = servers_win.as_weak();
+        let mw = weak.clone();
+        let open = panel_open.clone();
+        let sw = status_win.as_weak();
+        let sopen = status_open.clone();
+        let hw = home_win.as_weak();
+        let hopen = home_open.clone();
+        let setw = settings_win.as_weak();
+        let setopen = settings_open.clone();
+        move || {
+            if open.load(Ordering::Relaxed) {
+                if let Some(p) = pw.upgrade() {
+                    let _ = p.hide();
+                }
+                open.store(false, Ordering::Relaxed);
+            } else if let (Some(m), Some(p)) = (mw.upgrade(), pw.upgrade()) {
+                // the popups never overlap
+                if sopen.load(Ordering::Relaxed) {
+                    if let Some(s) = sw.upgrade() {
+                        let _ = s.hide();
+                    }
+                    sopen.store(false, Ordering::Relaxed);
+                }
+                if hopen.load(Ordering::Relaxed) {
+                    if let Some(h) = hw.upgrade() {
+                        let _ = h.hide();
+                    }
+                    hopen.store(false, Ordering::Relaxed);
+                }
+                if setopen.load(Ordering::Relaxed) {
+                    if let Some(st) = setw.upgrade() {
+                        let _ = st.hide();
+                    }
+                    setopen.store(false, Ordering::Relaxed);
+                }
+                panel::place(&m, &p);
+                let _ = p.show();
+                if let Some(h) = hwnd_of(p.window()) { win::install_popup(h); }
+                open.store(true, Ordering::Relaxed);
+            }
+        }
+    };
+    let toggle_status = {
+        let sw = status_win.as_weak();
+        let mw = weak.clone();
+        let sopen = status_open.clone();
+        let pw = servers_win.as_weak();
+        let open = panel_open.clone();
+        let hw = home_win.as_weak();
+        let hopen = home_open.clone();
+        let setw = settings_win.as_weak();
+        let setopen = settings_open.clone();
+        move || {
+            if sopen.load(Ordering::Relaxed) {
+                if let Some(s) = sw.upgrade() {
+                    let _ = s.hide();
+                }
+                sopen.store(false, Ordering::Relaxed);
+            } else if let (Some(m), Some(s)) = (mw.upgrade(), sw.upgrade()) {
+                if open.load(Ordering::Relaxed) {
+                    if let Some(p) = pw.upgrade() {
+                        let _ = p.hide();
+                    }
+                    open.store(false, Ordering::Relaxed);
+                }
+                if hopen.load(Ordering::Relaxed) {
+                    if let Some(h) = hw.upgrade() {
+                        let _ = h.hide();
+                    }
+                    hopen.store(false, Ordering::Relaxed);
+                }
+                if setopen.load(Ordering::Relaxed) {
+                    if let Some(st) = setw.upgrade() {
+                        let _ = st.hide();
+                    }
+                    setopen.store(false, Ordering::Relaxed);
+                }
+                status::place(&m, &s);
+                let _ = s.show();
+                if let Some(h) = hwnd_of(s.window()) { win::install_popup(h); }
+                sopen.store(true, Ordering::Relaxed);
+            }
+        }
+    };
+    let toggle_home = {
+        let hw = home_win.as_weak();
+        let mw = weak.clone();
+        let hopen = home_open.clone();
+        let pw = servers_win.as_weak();
+        let open = panel_open.clone();
+        let sw = status_win.as_weak();
+        let sopen = status_open.clone();
+        let setw = settings_win.as_weak();
+        let setopen = settings_open.clone();
+        move || {
+            if hopen.load(Ordering::Relaxed) {
+                if let Some(h) = hw.upgrade() {
+                    let _ = h.hide();
+                }
+                hopen.store(false, Ordering::Relaxed);
+            } else if let (Some(m), Some(h)) = (mw.upgrade(), hw.upgrade()) {
+                if open.load(Ordering::Relaxed) {
+                    if let Some(p) = pw.upgrade() {
+                        let _ = p.hide();
+                    }
+                    open.store(false, Ordering::Relaxed);
+                }
+                if sopen.load(Ordering::Relaxed) {
+                    if let Some(s) = sw.upgrade() {
+                        let _ = s.hide();
+                    }
+                    sopen.store(false, Ordering::Relaxed);
+                }
+                if setopen.load(Ordering::Relaxed) {
+                    if let Some(st) = setw.upgrade() {
+                        let _ = st.hide();
+                    }
+                    setopen.store(false, Ordering::Relaxed);
+                }
+                scenarios::place(&m, &h);
+                let _ = h.show();
+                if let Some(hh) = hwnd_of(h.window()) { win::install_popup(hh); }
+                hopen.store(true, Ordering::Relaxed);
+            }
+        }
+    };
+    let toggle_settings = {
+        let stw = settings_win.as_weak();
+        let mw = weak.clone();
+        let stopen = settings_open.clone();
+        let pw = servers_win.as_weak();
+        let open = panel_open.clone();
+        let sw = status_win.as_weak();
+        let sopen = status_open.clone();
+        let hw = home_win.as_weak();
+        let hopen = home_open.clone();
+        move || {
+            if stopen.load(Ordering::Relaxed) {
+                if let Some(st) = stw.upgrade() {
+                    let _ = st.hide();
+                }
+                stopen.store(false, Ordering::Relaxed);
+            } else if let (Some(m), Some(st)) = (mw.upgrade(), stw.upgrade()) {
+                if open.load(Ordering::Relaxed) {
+                    if let Some(p) = pw.upgrade() {
+                        let _ = p.hide();
+                    }
+                    open.store(false, Ordering::Relaxed);
+                }
+                if sopen.load(Ordering::Relaxed) {
+                    if let Some(s) = sw.upgrade() {
+                        let _ = s.hide();
+                    }
+                    sopen.store(false, Ordering::Relaxed);
+                }
+                if hopen.load(Ordering::Relaxed) {
+                    if let Some(h) = hw.upgrade() {
+                        let _ = h.hide();
+                    }
+                    hopen.store(false, Ordering::Relaxed);
+                }
+                // refresh from the store each open so edits elsewhere are visible
+                settings_ui::to_ui(&st, &settings::get());
+                st.set_elevated(elevate::is_elevated());
+                st.set_connected(m.get_connected());
+                settings::place(&m, &st);
+                let _ = st.show();
+                if let Some(h) = hwnd_of(st.window()) { win::install_popup(h); }
+                stopen.store(true, Ordering::Relaxed);
+            }
+        }
+    };
+    ui.on_dock_clicked(move |index| {
+        if matches!(index, 3 | 6) { startup::cancel(); }
+        if index == 2 { startup::invalidate(); }
+        match index {
+            3 => {
+                // connecting takes priority over any running manual test
+                click_stop.store(true, Ordering::Relaxed);
+                if click_tx.send(worker::Command::Toggle).is_err() {
+                    if let Some(ui) = click_weak.upgrade() {
+                        ui.set_busy(false);
+                        ui.set_error_text("Подключение недоступно: worker завершён".into());
+                    }
+                }
+            }
+            6 => {
+                let _ = click_tx.send(worker::Command::Shutdown);
+                let _ = slint::quit_event_loop();
+            }
+            1 => {
+                if let Some(ui) = click_weak.upgrade() {
+                    ui.set_active_index(index);
+                }
+                toggle_panel();
+            }
+            5 => {
+                if let Some(ui) = click_weak.upgrade() {
+                    ui.set_active_index(index);
+                }
+                toggle_status();
+            }
+            2 => {
+                if let Some(ui) = click_weak.upgrade() {
+                    if ui.get_updating() || ui.get_busy() { return; }
+                    ui.set_active_index(index);
+                    ui.set_busy(true);
+                    ui.set_updating(true);
+                    ui.set_update_result(0);
+                    ui.set_error_text("".into());
+                    click_stop.store(true, Ordering::Relaxed);
+                    if click_tx.send(worker::Command::Update).is_err() {
+                        ui.set_busy(false);
+                        ui.set_updating(false);
+                        ui.set_update_result(2);
+                        ui.set_error_text("Обновление недоступно: worker завершён".into());
+                    }
+                }
+            }
+            0 => {
+                if let Some(ui) = click_weak.upgrade() {
+                    ui.set_active_index(index);
+                }
+                toggle_home();
+            }
+            4 => {
+                if let Some(ui) = click_weak.upgrade() {
+                    ui.set_active_index(index);
+                }
+                toggle_settings();
+            }
+            _ => {}
+        }
+    });
+
+    home_win.on_apply_scenario({
+        let tx = tx_cmd.clone();
+        let stop = test_stop.clone();
+        move |id| {
+            startup::cancel();
+            stop.store(true, Ordering::Relaxed);
+            let _ = tx.send(worker::Command::Scenario(id));
+        }
+    });
+    home_win.on_reset_scenario({
+        let tx = tx_cmd.clone();
+        move || { startup::cancel(); let _ = tx.send(worker::Command::Scenario(-1)); }
+    });
+
+    // home popup state: scenario pin + connection, refreshed while open
+    let home_timer = slint::Timer::default();
+    {
+        let hw = home_win.as_weak();
+        let mw = weak.clone();
+        let hopen = home_open.clone();
+        home_timer.start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
+            if !hopen.load(Ordering::Relaxed) {
+                return;
+            }
+            if let (Some(h), Some(m)) = (hw.upgrade(), mw.upgrade()) {
+                let sel = config::selection();
+                let act = scenarios::active().unwrap_or(-1);
+                let name = sel.clone().map(|t| scenarios::server_label(&t)).unwrap_or_default();
+                h.set_active_scenario(act);
+                h.set_connected(m.get_connected());
+                h.set_auto_mode(sel.is_none());
+                h.set_server_name(name.into());
+            }
+        });
+    }
+
+    // settings: explicit Apply collects the editor into a model and sends it
+    // to the worker, which persists it and restarts the core only if needed.
+    settings_win.on_apply_settings({
+        let tx = tx_cmd.clone();
+        let stw = settings_win.as_weak();
+        let mw = weak.clone();
+        let pw = servers_win.as_weak();
+        let sw = status_win.as_weak();
+        let hw = home_win.as_weak();
+        move || {
+            if let Some(st) = stw.upgrade() {
+                startup::invalidate();
+                let s = settings_ui::from_ui(&st);
+                // apply theme/accent immediately (AppOnly, no core restart)
+                theme::apply(&s, &mw, &pw, &sw, &hw, &stw);
+                let _ = tx.send(worker::Command::ApplySettings(s));
+            }
+        }
+    });
+    // TUN needs admin: relaunch elevated via UAC and exit this instance
+    settings_win.on_restart_elevated(|| {
+        elevate::restart_elevated();
+    });
+    let settings_timer = slint::Timer::default();
+    {
+        let stw = settings_win.as_weak();
+        let mw = weak.clone();
+        let stopen = settings_open.clone();
+        settings_timer.start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
+            if !stopen.load(Ordering::Relaxed) {
+                return;
+            }
+            if let (Some(st), Some(m)) = (stw.upgrade(), mw.upgrade()) {
+                st.set_connected(m.get_connected());
+                st.set_elevated(elevate::is_elevated());
+            }
+        });
+    }
+
+    // popups follow the bar while dragging
+    let follow = {
+        let pw = servers_win.as_weak();
+        let sw = status_win.as_weak();
+        let hw = home_win.as_weak();
+        let stw = settings_win.as_weak();
+        let mw = weak.clone();
+        let open = panel_open.clone();
+        let sopen = status_open.clone();
+        let hopen = home_open.clone();
+        let stopen = settings_open.clone();
+        move || {
+            if let Some(m) = mw.upgrade() {
+                if open.load(Ordering::Relaxed) {
+                    if let Some(p) = pw.upgrade() {
+                        panel::place(&m, &p);
+                    }
+                }
+                if sopen.load(Ordering::Relaxed) {
+                    if let Some(s) = sw.upgrade() {
+                        status::place(&m, &s);
+                    }
+                }
+                if hopen.load(Ordering::Relaxed) {
+                    if let Some(h) = hw.upgrade() {
+                        scenarios::place(&m, &h);
+                    }
+                }
+                if stopen.load(Ordering::Relaxed) {
+                    if let Some(st) = stw.upgrade() {
+                        settings::place(&m, &st);
+                    }
+                }
+            }
+        }
+    };
+
+    dock::wire(&ui, follow);
+
+    ui.run()?;
+    startup::cancel();
+    let _ = tx_cmd.send(worker::Command::Shutdown);
+    let _ = worker.join();
+    let _ = startup.join();
+    Ok(())
+}

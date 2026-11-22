@@ -1,0 +1,24 @@
+# --- Rust build output ---
+/target
+
+# --- Runtime artifacts (configs, logs, probe files) ---
+/run/
+*.log
+
+# --- Bundled sing-box core: fetched by scripts/fetch-core.ps1, not committed ---
+/vendor/
+
+# --- Iterative-development backups (safe to delete) ---
+backup*/
+backup-*
+*.bak
+*.guard-backup
+
+# --- Local-only / tooling scratch ---
+/zuvo-source/
+/.qoder-input-images/
+
+# --- OS / editor cruft ---
+Thumbs.db
+Desktop.ini
+.DS_Store

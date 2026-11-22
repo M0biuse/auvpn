@@ -1,0 +1,362 @@
+// AUVPN — Floating Dock (Aceternity-style), native Slint port.
+// Magnification: base 40px -> 80px, influence radius 150px, icon 20px -> 40px.
+// Dock modes: 0 = floating, 1 = embedded into the taskbar (transparent), 2 = top notch.
+
+// Popup windows and their row structs live in dedicated modules; re-export
+// them here so Slint generates the Rust types used by the backend.
+import { Theme } from "theme.slint";
+export { Theme } from "theme.slint";
+export { ServerWindow, ServerRow } from "servers.slint";
+export { StatusWindow, StatusLog, StatusConn } from "status.slint";
+export { HomeWindow } from "home.slint";
+export { SettingsWindow } from "settings.slint";
+
+component DockIcon inherits Rectangle {
+    in property <string> title;
+    in property <string> commands;      // tabler-style stroke path, 24x24 viewbox
+    in property <bool> hovered: false;
+    in property <bool> active: false;
+    in property <bool> is-logo: false;
+    in property <bool> logo-on: false;  // connected state for the AU button
+    in property <int> mode: 0;
+    in property <length> mouse-x: 100000px; // dock-space cursor, infinity when away
+    // refresh-button animation: spin while updating, flash ok/err on finish
+    in property <bool> spinning: false;
+    in property <int> flash: 0;         // 0 none, 1 success, 2 error
+
+    // Live left edge from the layout + half of BASE size: acyclic approximation
+    // of the source's live getBoundingClientRect center.
+    property <length> dist: mouse-x - (root.x + 20px);
+    property <length> target: 40px + 40px * Math.max(0, 1 - Math.abs(dist) / 150px);
+    property <angle> spin-angle: 0deg;
+    property <color> accent: root.flash == 2 ? Theme.danger : Theme.accent;
+
+    width: target;
+    height: target;
+    animate width { duration: 150ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+    animate height { duration: 150ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+
+    border-radius: root.width / 2;
+    background: root.is-logo
+        ? (root.logo-on ? Theme.logo-surface
+            : (root.mode == 1 ? (root.hovered ? Theme.fill-dock-hover : transparent) : Theme.bg-icon))
+        : (root.spinning ? Theme.accent-soft
+            : (root.flash == 1 ? Theme.accent-soft
+                : (root.flash == 2 ? Theme.danger-soft
+                    : (root.mode == 1
+                        ? (root.active ? Theme.fill-selected : (root.hovered ? Theme.fill-dock-hover : transparent))
+                        : (root.active ? Theme.bg-icon-active : (root.hovered ? Theme.bg-icon-hover : Theme.bg-icon))))));
+
+    // continuous spin driver — runs only while updating (~1 rev/s, 60 fps)
+    spin := Timer {
+        interval: 16ms;
+        running: root.spinning;
+        triggered => { root.spin-angle = root.spin-angle + 6deg; }
+    }
+    changed spinning => {
+        if (!root.spinning) { root.spin-angle = 0deg; }
+    }
+
+    // outer loading arc sweeping around the icon while updating
+    Path {
+        visible: root.spinning;
+        width: root.target;
+        height: root.target;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M12 2a10 10 0 1 1 -10 10";
+        fill: transparent;
+        stroke: root.accent;
+        stroke-width: root.target / 24 * 1.4;
+        stroke-line-cap: round;
+        opacity: 0.55;
+        transform-rotation: root.spin-angle;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+
+    // stroke icon (idle / spinning)
+    Path {
+        visible: !root.is-logo && root.flash == 0;
+        width: root.target / 2;
+        height: root.target / 2;
+        animate width { duration: 150ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+        animate height { duration: 150ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands;
+        fill: transparent;
+        stroke: root.spinning ? root.accent : (root.active ? Theme.text-strong : Theme.text-muted);
+        // Slint does NOT scale stroke-width by the viewbox: keep it proportional
+        // to the rendered icon size (~1.7/24 of it, thinner than tabler default 2).
+        stroke-width: root.target / 28;
+        animate stroke-width { duration: 150ms; easing: cubic-bezier(0.25, 0.1, 0.25, 1); }
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        transform-rotation: root.spin-angle;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+
+    // success check (brief flash after a finished update)
+    Path {
+        visible: !root.is-logo && root.flash == 1;
+        width: root.target / 2;
+        height: root.target / 2;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M5 12l5 5l10 -10";
+        fill: transparent;
+        stroke: Theme.accent;
+        stroke-width: root.target / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    // error cross (brief flash after a failed update)
+    Path {
+        visible: !root.is-logo && root.flash == 2;
+        width: root.target / 2;
+        height: root.target / 2;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: "M6 6l12 12 M18 6l-12 12";
+        fill: transparent;
+        stroke: Theme.danger;
+        stroke-width: root.target / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    // AU logo button
+    Text {
+        visible: root.is-logo;
+        text: "AU";
+        font-size: root.target * 0.34;
+        font-weight: 700;
+        color: root.logo-on ? Theme.ink : Theme.text-secondary;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+
+    // tooltip (above the bar when floating/bottom, below when top notch)
+    Rectangle {
+        width: tip.preferred-width + 16px;
+        height: 22px;
+        x: (parent.width - self.width) / 2;
+        y: root.mode == 2
+            ? (root.hovered ? parent.height + 10px : parent.height + 4px)
+            : (root.hovered ? -30px : -20px);
+        opacity: root.hovered ? 1 : 0;
+        animate y { duration: 120ms; easing: ease-out; }
+        animate opacity { duration: 120ms; easing: ease-out; }
+        border-radius: 6px;
+        background: Theme.bg-tooltip;
+        border-width: 1px;
+        border-color: Theme.ink;
+
+        tip := Text {
+            x: 8px;
+            y: (parent.height - self.height) / 2;
+            text: root.title;
+            font-size: 12px;
+            color: Theme.text-strong;
+        }
+    }
+}
+
+// ---- servers popup (frameless, above the bar / below the notch) ----
+
+export component MainWindow inherits Window {
+    title: "AUVPN";
+    width: 640px;
+    height: 220px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    in property <bool> startup-running: false;
+    in property <string> startup-text: "";
+    in property <bool> connected: false;
+    in property <bool> busy: false;
+    in property <bool> updating: false;      // refresh-button spin (update only)
+    in property <int> update-result: 0;      // 0 none, 1 ok, 2 err (set from Rust)
+    in property <int> active-index: 0;
+    in property <string> au-tip: "Подключить";
+    in property <string> error-text: "";
+    in property <int> dock-mode: 0;
+    in property <length> taskbar-height: 48px;
+    out property <length> dock-width: dock.width;
+    out property <length> dock-x: dock.x;
+    out property <length> dock-y: dock.y;
+    out property <length> dock-h: dock.height;
+
+    // transient success/error flash on the refresh icon, auto-clears after 1.4s
+    property <int> flash: 0;
+    changed update-result => {
+        root.flash = root.update-result;
+        flash-timer.running = root.update-result != 0;
+    }
+    flash-timer := Timer {
+        interval: 1400ms;
+        running: false;
+        triggered => { root.flash = 0; self.running = false; }
+    }
+
+    callback dock-clicked(int);
+    callback drag-started();
+    callback drag-moved();
+    callback drag-ended();
+    callback hover-changed(bool);
+
+    Text {
+        text: root.error-text;
+        visible: root.error-text != "";
+        font-size: 12px;
+        color: Theme.danger;
+        width: parent.width;
+        horizontal-alignment: center;
+        y: root.dock-mode == 2 ? dock.y + dock.height + 40px : dock.y - 26px;
+    }
+
+    dock := Rectangle {
+        // embedded mode: fully transparent — the taskbar shows through itself
+        property <color> bar-bg: root.dock-mode == 1 ? transparent : Theme.bg-dock;
+
+        height: root.dock-mode == 1 ? root.taskbar-height : (root.dock-mode == 2 ? 52px : 64px);
+        width: i0.width + i1.width + i2.width + i3.width + i4.width + i5.width + i6.width + 6 * 16px + 32px;
+        x: (parent.width - self.width) / 2;
+        y: root.dock-mode == 1 ? parent.height - self.height
+            : (root.dock-mode == 2 ? 0 : parent.height - self.height - 28px);
+        border-radius: root.dock-mode == 1 ? 0px : 16px;
+        background: bar-bg;
+        border-width: root.dock-mode == 1 ? 0px : 1px;
+        border-color: Theme.hairline;
+
+        // square off the flush top edge so the notch merges with the screen top
+        Rectangle {
+            visible: root.dock-mode == 2;
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 16px;
+            background: dock.bar-bg;
+        }
+
+        // manual bottom-aligned row: x depends only on PRECEDING widths (acyclic)
+        i0 := DockIcon {
+            x: 16px;
+            y: root.dock-mode == 1 ? parent.height - 4px - self.height : (root.dock-mode == 2 ? 8px : parent.height - 12px - self.height);
+            title: "Главная";
+            active: root.active-index == 0;
+            mode: root.dock-mode;
+            hovered: hover.has-hover && hover.mouse-x >= self.x && hover.mouse-x <= self.x + self.width;
+            mouse-x: hover.has-hover ? hover.mouse-x : 100000px;
+            commands: "M5 12l-2 0l9 -9l9 9l-2 0 M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7 M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6";
+        }
+        i1 := DockIcon {
+            x: i0.x + i0.width + 16px;
+            y: root.dock-mode == 1 ? parent.height - 4px - self.height : (root.dock-mode == 2 ? 8px : parent.height - 12px - self.height);
+            title: root.startup-text != "" ? root.startup-text : "Серверы";
+            spinning: root.startup-running;
+            active: root.active-index == 1;
+            mode: root.dock-mode;
+            hovered: hover.has-hover && hover.mouse-x >= self.x && hover.mouse-x <= self.x + self.width;
+            mouse-x: hover.has-hover ? hover.mouse-x : 100000px;
+            commands: "M9 6l11 0 M9 12l11 0 M9 18l11 0 M5 6l0 .01 M5 12l0 .01 M5 18l0 .01";
+        }
+        i2 := DockIcon {
+            x: i1.x + i1.width + 16px;
+            y: root.dock-mode == 1 ? parent.height - 4px - self.height : (root.dock-mode == 2 ? 8px : parent.height - 12px - self.height);
+            title: "Обновить конфиг";
+            active: root.active-index == 2;
+            spinning: root.updating;
+            flash: root.flash;
+            mode: root.dock-mode;
+            hovered: hover.has-hover && hover.mouse-x >= self.x && hover.mouse-x <= self.x + self.width;
+            mouse-x: hover.has-hover ? hover.mouse-x : 100000px;
+            commands: "M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4 M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4";
+        }
+        i3 := DockIcon {
+            x: i2.x + i2.width + 16px;
+            y: root.dock-mode == 1 ? parent.height - 4px - self.height : (root.dock-mode == 2 ? 8px : parent.height - 12px - self.height);
+            title: root.au-tip;
+            is-logo: true;
+            logo-on: root.connected;
+            spinning: root.busy && !root.updating;
+            mode: root.dock-mode;
+            hovered: hover.has-hover && hover.mouse-x >= self.x && hover.mouse-x <= self.x + self.width;
+            mouse-x: hover.has-hover ? hover.mouse-x : 100000px;
+        }
+        i4 := DockIcon {
+            x: i3.x + i3.width + 16px;
+            y: root.dock-mode == 1 ? parent.height - 4px - self.height : (root.dock-mode == 2 ? 8px : parent.height - 12px - self.height);
+            title: "Настройки";
+            active: root.active-index == 4;
+            mode: root.dock-mode;
+            hovered: hover.has-hover && hover.mouse-x >= self.x && hover.mouse-x <= self.x + self.width;
+            mouse-x: hover.has-hover ? hover.mouse-x : 100000px;
+            commands: "M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065z M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0";
+        }
+        i5 := DockIcon {
+            x: i4.x + i4.width + 16px;
+            y: root.dock-mode == 1 ? parent.height - 4px - self.height : (root.dock-mode == 2 ? 8px : parent.height - 12px - self.height);
+            title: "Статус";
+            active: root.active-index == 5;
+            mode: root.dock-mode;
+            hovered: hover.has-hover && hover.mouse-x >= self.x && hover.mouse-x <= self.x + self.width;
+            mouse-x: hover.has-hover ? hover.mouse-x : 100000px;
+            commands: "M3 12h4l3 8l4 -16l3 8h4";
+        }
+        i6 := DockIcon {
+            x: i5.x + i5.width + 16px;
+            y: root.dock-mode == 1 ? parent.height - 4px - self.height : (root.dock-mode == 2 ? 8px : parent.height - 12px - self.height);
+            title: "Выход";
+            mode: root.dock-mode;
+            hovered: hover.has-hover && hover.mouse-x >= self.x && hover.mouse-x <= self.x + self.width;
+            mouse-x: hover.has-hover ? hover.mouse-x : 100000px;
+            commands: "M7 6a7.75 7.75 0 1 0 10 0 M12 4v8";
+        }
+
+        // single TouchArea: hover magnification, drag the bar, click hit-testing
+        hover := TouchArea {
+            width: 100%;
+            height: 100%;
+            property <Point> last-pos;
+            property <bool> dragged: false;
+            // drive the Win32 hit region: tight at rest, expanded while hovered
+            changed has-hover => { root.hover-changed(self.has-hover); }
+            mouse-cursor: (i0.hovered || i1.hovered || i2.hovered || i3.hovered || i4.hovered || i5.hovered || i6.hovered) ? pointer : default;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    self.last-pos = { x: self.mouse-x, y: self.mouse-y };
+                    self.dragged = false;
+                    root.drag-started();
+                } else if (e.kind == PointerEventKind.move && self.pressed) {
+                    if (!self.dragged && (Math.abs(self.mouse-x - self.last-pos.x) > 3px || Math.abs(self.mouse-y - self.last-pos.y) > 3px)) {
+                        self.dragged = true;
+                    }
+                    if (self.dragged) { root.drag-moved(); }
+                } else if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    if (self.dragged) { root.drag-ended(); }
+                }
+            }
+            clicked => {
+                if (self.dragged) { return; }
+                if (i0.hovered) { root.dock-clicked(0); }
+                else if (i1.hovered) { root.dock-clicked(1); }
+                else if (i2.hovered) { root.dock-clicked(2); }
+                else if (i3.hovered) { root.dock-clicked(3); }
+                else if (i4.hovered) { root.dock-clicked(4); }
+                else if (i5.hovered) { root.dock-clicked(5); }
+                else if (i6.hovered) { root.dock-clicked(6); }
+            }
+        }
+    }
+}
