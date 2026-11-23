@@ -49,34 +49,45 @@ AUVPN — это самостоятельный клиент поверх опе
                      интернет
 ```
 
-Rust отвечает за приложение и весь UI; Go-ядро sing-box — за протоколы и туннель. Тесты и автовыбор
+Rust отвечает за приложение и весь UI; Go-ядро sing-box — за протоколы и туннель. Ядро собирается
+из исходников (`scripts/build-core.ps1`), а не скачивается готовым бинарником. Тесты и автовыбор
 делаются отдельными проб-ядрами на динамических портах, чтобы не прерывать основной туннель.
 
 ## Установка и сборка
 
-Требуются: **Rust** (MSVC toolchain), **Windows**, Git.
+Требуются: **Rust** (MSVC toolchain), **Go ≥ 1.25.5** (сборка ядра из исходников), **Windows**, Git.
 
 ```powershell
-# 1. Скачать ядро sing-box в vendor/ (бинарники не хранятся в git)
-.\scripts\fetch-core.ps1
+# 1. Собрать ядро sing-box из исходников в vendor/ (бинарники не хранятся в git).
+#    Скрипт клонирует закреплённую ревизию, собирает pure Go (CGO disabled) с тегами
+#    и флагами официального билда и извлекает libcronet.dll из исходного модуля.
+.\scripts\build-core.ps1
+#    Разместить Go-кэш и сборку на другом диске:
+.\scripts\build-core.ps1 -WorkRoot G:\AumapCargo
 
 # 2. Собрать и запустить (Slint live-reload UI)
 .\dev.ps1
 
 # Обычная сборка релиза
 cargo build --release
+
+# Упаковка: portable ZIP + кастомный установщик (собственный Slint UI)
+.\scripts\package.ps1
 ```
 
-Готовые бинарники: см. [Releases](https://github.com/M0biuse/auvpn/releases) (когда будут опубликованы).
+Готовые бинарники: [Releases](https://github.com/M0biuse/auvpn/releases).
 
 ## Структура проекта
 
 ```
-src/     Rust: core, config, settings, parse, fetch, panel, tester, status,
-         scenarios, servers_ui, dock, win (Win32), security, theme
-ui/      Slint: app, widgets, inputs, theme, dock/servers/status/home/settings*
-scripts/ fetch-core.ps1 — загрузка закреплённой версии ядра
-assets/  logo.svg
+src/       Rust: core, config, settings, parse, fetch, panel, tester, status,
+           scenarios, servers_ui, dock, win (Win32), security, theme
+ui/        Slint: app, widgets, inputs, theme, dock/servers/status/home/settings*
+installer/ кастомный установщик (Rust + Slint), payload с проверкой SHA-256
+legal/     условия использования и политика конфиденциальности
+scripts/   build-core.ps1 — сборка ядра из исходников; package.ps1 — упаковка;
+           fetch-core.ps1 — запасная загрузка готового ядра
+assets/    logo.svg
 ```
 
 Все исходники модульные и не превышают 500 строк на файл.
