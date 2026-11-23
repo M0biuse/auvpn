@@ -22,3 +22,8 @@ backup-*
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# --- Build/packaging output (single-file installers, archives) ---
+/dist/
+*.7z
+*-setup.exe

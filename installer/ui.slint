@@ -1,0 +1,88 @@
+import { Theme } from "../ui/theme.slint";
+import { Button, LineEdit, CheckBox, ScrollView } from "std-widgets.slint";
+export component InstallerWindow inherits Window {
+    title: "AUVPN | Установка";
+    preferred-width: 760px;
+    preferred-height: 560px;
+    min-width: 680px;
+    min-height: 520px;
+    background: Theme.bg-tooltip;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    in-out property <string> destination;
+    in-out property <string> status: "Готов к установке";
+    in-out property <bool> busy: false;
+    in-out property <bool> installed: false;
+    in-out property <bool> reviewed: false;
+    in-out property <string> documents;
+    in-out property <bool> show-documents: false;
+    callback install(string);
+    callback launch();
+    callback close();
+    VerticalLayout {
+        padding: 32px;
+        spacing: 24px;
+        HorizontalLayout {
+            spacing: 20px;
+            Image { source: @image-url("../assets/logo.svg"); width: 72px; height: 72px; }
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "AUVPN"; color: Theme.text-strong; font-size: 32px; font-weight: 600; }
+                Text { text: "Клиент и ядро sing-box · Windows x64"; color: Theme.text-muted; }
+            }
+        }
+        if !root.show-documents : VerticalLayout {
+            spacing: 12px;
+            Text { text: "Установка для текущего пользователя"; color: Theme.text-strong; font-size: 20px; }
+            Text {
+                text: "Комплект будет сохранён в постоянную папку. Существующая папка не перезаписывается. Установка не включает VPN, службу или сбор диагностики.";
+                color: Theme.text-secondary; wrap: word-wrap;
+            }
+            Text { text: "Новая папка установки"; color: Theme.text-muted; }
+            LineEdit { text <=> root.destination; enabled: !root.busy && !root.installed; }
+            Text { text: "Для TUN позднее потребуются права администратора. Сейчас UAC не запрашивается."; color: Theme.text-muted; wrap: word-wrap; }
+            Button { text: "Правовые документы и лицензии"; clicked => { root.show-documents = true; } }
+            CheckBox { text: "Я принимаю условия использования и ознакомлен(а) с политикой конфиденциальности"; checked <=> root.reviewed; enabled: !root.busy && !root.installed; }
+            if !root.reviewed && !root.installed : Text {
+                text: "Установка станет доступна после принятия условий.";
+                color: Theme.text-muted; font-size: 12px; wrap: word-wrap;
+            }
+        }
+        // Documents view. The ScrollView is a DIRECT stretchy child of the root
+        // layout so it receives a definite width/height (a nested VerticalLayout
+        // starved it of size, which broke both wrapping and scrolling). Content
+        // height is bound to the wrapped text height so the scroll range is exact.
+        docs := ScrollView {
+            vertical-stretch: 1;
+            horizontal-stretch: 1;
+            vertical-scrollbar-policy: as-needed;
+            horizontal-scrollbar-policy: always-off;
+            content-width: docs.width;
+            content-height: doc-text.height;
+            doc-text := Text {
+                x: 4px;
+                width: docs.width - 24px;
+                text: root.documents;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+        }
+        if root.show-documents : Button {
+            text: "Назад к установке";
+            clicked => { root.show-documents = false; }
+        }
+        Rectangle { height: 1px; background: Theme.hairline; }
+        Text { text: root.status; color: Theme.text-secondary; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: "0.1.0 · Без автоматического запуска"; color: Theme.text-muted; }
+            Button { text: "Закрыть"; enabled: !root.busy; clicked => { root.close(); } }
+            install-btn := Button {
+                text: root.installed ? "Запустить AUVPN" : (root.busy ? "Устанавливается…" : "Установить");
+                enabled: !root.busy && (root.installed || root.reviewed);
+                primary: true;
+                clicked => { if root.installed { root.launch(); } else { root.install(root.destination); } }
+            }
+        }
+    }
+}

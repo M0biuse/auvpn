@@ -1,0 +1,19 @@
+[package]
+name = "auvpn-installer"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+build = "build.rs"
+
+[dependencies]
+slint = { version = "=1.19.0", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2"] }
+sha2 = "0.10"
+anyhow = "1"
+
+[build-dependencies]
+slint-build = "=1.19.0"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

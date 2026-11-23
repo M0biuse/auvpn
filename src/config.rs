@@ -18,6 +18,15 @@ pub fn data_dir() -> std::path::PathBuf {
     }
     #[cfg(not(test))]
     {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                if parent.join("portable.flag").is_file() {
+                    let dir = parent.join("data");
+                    std::fs::create_dir_all(&dir).expect("portable data directory must be writable");
+                    return dir;
+                }
+            }
+        }
         let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
         let dir = std::path::Path::new(&base).join("AUVPN");
         std::fs::create_dir_all(&dir).expect("create data dir");
