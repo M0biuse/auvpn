@@ -1,31 +1,27 @@
-//! Serialized service controller. Adapters must provide atomic, durable replacement.
+//! Serialized local controller. Adapters must provide atomic, durable replacement.
 use crate::guard_policy::{Filter, Policy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State { Released, Sealed }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot { pub generation: u64, pub state: State, pub filters: Vec<Filter> }
-/// Only the service adapter may implement this boundary. Snapshot and owned WFP
-/// objects must commit together, not as a separate JSON journal followed by WFP.
+/// Only the local static-store adapter may implement this boundary. Snapshot and
+/// owned WFP objects must commit together, not as a separate journal followed by WFP.
 pub trait Store {
     fn inspect_owned(&mut self) -> Result<Snapshot, &'static str>;
     fn replace_owned(&mut self, expected: u64, next: &Snapshot) -> Result<(), &'static str>;
 }
-/// Not deserialized from IPC. Transport obtains evidence from Windows handles.
+/// Local elevated use: evidence comes from in-process attestation, never from IPC.
 #[derive(Clone, Debug)]
 pub struct PeerEvidence {
-    pub local: bool,
-    pub token_verified: bool,
-    pub image_verified: bool,
+    pub elevated: bool,
     pub protected_install: bool,
-    pub owner_matches: bool,
-    pub process_alive: bool,
+    pub core_verified: bool,
 }
 impl PeerEvidence {
-    fn authorize(&self) -> Result<(), &'static str> {
-        if self.local && self.token_verified && self.image_verified && self.protected_install
-            && self.owner_matches && self.process_alive { Ok(()) }
-        else { Err("unverified client") }
+    pub(crate) fn authorize(&self) -> Result<(), &'static str> {
+        if self.elevated && self.protected_install && self.core_verified { Ok(()) }
+        else { Err("unverified local guard client") }
     }
 }
 pub struct Controller<S: Store> { store: S, snapshot: Snapshot, healthy: bool }
@@ -63,13 +59,12 @@ impl<S: Store> Controller<S> {
         self.snapshot = next;
         Ok(())
     }
-    // No Drop release, GUI heartbeat expiry, disconnect release or SCM-stop release.
+    // No Drop release, heartbeat expiry or implicit disconnect release.
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::guard_policy::{Endpoint, Protocol};
     use std::{cell::RefCell, rc::Rc};
     #[derive(Clone)]
     struct Mock { disk: Rc<RefCell<Snapshot>>, fail: bool }
@@ -83,10 +78,8 @@ mod tests {
     }
     fn fixture() -> (Mock, PeerEvidence, Policy) {
         (Mock { disk: Rc::new(RefCell::new(Snapshot { generation: 0, state: State::Released, filters: vec![] })), fail: false },
-         PeerEvidence { local: true, token_verified: true, image_verified: true, protected_install: true,
-            owner_matches: true, process_alive: true },
-         Policy { core_identity: [1; 32], endpoints: vec![Endpoint {
-            address: "203.0.113.1:443".parse().unwrap(), protocol: Protocol::Tcp }] })
+         PeerEvidence { elevated: true, protected_install: true, core_verified: true },
+         Policy { core_identity: [1; 32], tun_luid: None })
     }
     #[test]
     fn survives_controller_drop_and_requires_explicit_current_release() {
@@ -103,10 +96,9 @@ mod tests {
     #[test]
     fn authentication_failure_never_changes_store() {
         let (store, peer, policy) = fixture();
-        for field in 0..6 {
+        for field in 0..3 {
             let mut p = peer.clone();
-            match field { 0 => p.local = false, 1 => p.token_verified = false, 2 => p.image_verified = false,
-                3 => p.protected_install = false, 4 => p.owner_matches = false, _ => p.process_alive = false }
+            match field { 0 => p.elevated = false, 1 => p.protected_install = false, _ => p.core_verified = false }
             let mut c = Controller::recover(store.clone()).unwrap();
             assert!(c.arm(&p, 0, &policy).is_err());
             assert!(c.release(&p, 0).is_err());

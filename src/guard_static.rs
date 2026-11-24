@@ -1,15 +1,19 @@
-//! Durable store boundary: metadata and filters must share one BFE transaction.
-//! No automatic release on restart, transport loss, stop, or Drop.
-use crate::{guard_controller::{Snapshot, State, Store, PeerEvidence}, guard_policy::{Policy, Action}};
+//! STATIC BFE store: objects survive process exit and session close; BFE removes
+//! them when it stops or the system shuts down. No reboot survival is claimed.
+//! Metadata and filters share one BFE transaction. No automatic release on
+//! restart, transport loss, stop, or Drop.
+use crate::{guard_controller::{Snapshot, State, Store, PeerEvidence}, guard_policy::Policy};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inventory { pub snapshot: Snapshot, pub ids: Vec<u64> }
-/// Implementations must validate provider, sublayer, ACLs, flags and actual filter
-/// conditions, not trust display names, numeric IDs or metadata alone.
+/// Implementations must validate provider, sublayer, ACLs, static flags and actual
+/// filter conditions, not trust display names, numeric IDs or metadata alone.
 pub trait DurableBackend {
     fn begin(&mut self) -> Result<(), &'static str>;
     fn inspect(&mut self) -> Result<Inventory, &'static str>;
     fn replace(&mut self, old: &Inventory, next: &Snapshot) -> Result<(), &'static str>;
+    /// Delete every owned object (filters, sublayer, provider) inside the transaction.
+    fn destroy(&mut self, old: &Inventory) -> Result<(), &'static str>;
     fn commit(&mut self) -> Result<(), &'static str>;
     fn abort(&mut self) -> Result<(), &'static str>;
 }
@@ -17,15 +21,7 @@ pub fn validate(snapshot: &Snapshot) -> Result<(), &'static str> {
     if snapshot.state == State::Released {
         return if snapshot.filters.is_empty() { Ok(()) } else { Err("released policy contains filters") };
     }
-    let mut identity = None;
-    let mut endpoints = vec![];
-    for f in &snapshot.filters {
-        if let Action::CoreEndpoint { identity: id, endpoint } = &f.action {
-            if identity.is_some_and(|v| v != *id) { return Err("mixed identities"); }
-            identity = Some(*id); endpoints.push(endpoint.clone());
-        }
-    }
-    let policy = Policy { core_identity: identity.ok_or("missing core identity")?, endpoints };
+    let policy = Policy::from_filters(&snapshot.filters)?;
     if policy.compile()? != snapshot.filters { return Err("noncanonical policy"); }
     Ok(())
 }
@@ -39,14 +35,32 @@ impl<B: DurableBackend> Durable<B> {
     /// Explicit administrative recovery uses the same validated inventory and CAS.
     /// It never treats malformed ownership as permission to delete objects.
     pub fn release_authorized(&mut self, peer: &PeerEvidence, generation: u64,
-        confirmed_persistent_network_loss: bool) -> Result<(), &'static str> {
-        if !(peer.local && peer.token_verified && peer.image_verified && peer.protected_install
-            && peer.owner_matches && peer.process_alive && confirmed_persistent_network_loss) {
-            return Err("release authorization incomplete");
-        }
+        confirmed_network_loss: bool) -> Result<(), &'static str> {
+        peer.authorize()?;
+        if !confirmed_network_loss { return Err("release authorization incomplete"); }
         let next = Snapshot { generation: generation.checked_add(1).ok_or("generation exhausted")?,
             state: State::Released, filters: vec![] };
         self.replace_owned(generation, &next)
+    }
+    /// Recovery CLI path: delete the whole owned namespace in one transaction.
+    /// After a successful destroy the next open provisions a fresh namespace.
+    pub fn destroy_authorized(&mut self, peer: &PeerEvidence, generation: u64,
+        confirmed: bool) -> Result<(), &'static str> {
+        peer.authorize()?;
+        if !confirmed { return Err("destroy authorization incomplete"); }
+        if self.uncertain { return Err("outcome uncertain: reopen required"); }
+        self.backend.begin()?;
+        let result = (|| {
+            let old = self.backend.inspect()?;
+            validate(&old.snapshot)?;
+            if old.snapshot.generation != generation { return Err("stale generation"); }
+            self.backend.destroy(&old)
+        })();
+        if let Err(e) = result { self.rollback()?; return Err(e); }
+        if let Err(e) = self.backend.commit() {
+            self.uncertain = true; let _ = self.backend.abort(); return Err(e);
+        }
+        Ok(())
     }
 }
 impl<B: DurableBackend> Store for Durable<B> {
@@ -75,14 +89,19 @@ impl<B: DurableBackend> Store for Durable<B> {
         Ok(())
     }
 }
-/// No public success constructor: installation attestation is not implemented.
-/// In particular neither SCM arguments nor pipe payloads can enable deployment.
-pub fn readiness() -> Result<(), &'static str> {
-    Err("guard not deployment-ready: protected install/client/core attestation, BFE restart enforcement and administrative recovery require live validation")
-}
+/// Real local attestation: elevation, protected install ACLs and core identity.
+/// Never opens the WFP engine; no preference, environment variable or IPC claim
+/// can substitute for it.
 #[cfg(windows)]
-#[path = "guard_persistent_native.rs"]
+pub fn readiness() -> Result<(), &'static str> { attest::attest().map(|_| ()) }
+#[cfg(not(windows))]
+pub fn readiness() -> Result<(), &'static str> { Err("static guard requires Windows") }
+#[cfg(windows)]
+#[path = "guard_static_attest.rs"]
+pub mod attest;
+#[cfg(windows)]
+#[path = "guard_static_native.rs"]
 pub mod native;
 #[cfg(test)]
-#[path = "guard_persistent_tests.rs"]
+#[path = "guard_static_tests.rs"]
 mod tests;

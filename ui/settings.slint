@@ -8,7 +8,7 @@ import { AppsPicker, AppRow } from "apps.slint";
 export { AppRow }
 import { TestBtn, ToggleSwitch, NavBtn } from "widgets.slint";
 import { ConnectionSection, TunSection } from "settings_conn.slint";
-import { GeneralSection, RoutingSection, DnsSection, SubscriptionSection, CoreSection, SecuritySection, InterfaceSection } from "settings_misc.slint";
+import { GeneralSection, RoutingSection, DnsSection, SubscriptionSection, CoreSection, SecuritySection, InterfaceSection, DiagSection } from "settings_misc.slint";
 
 export component SettingsWindow inherits Window {
     in-out property <[string]> routing-rules;
@@ -30,7 +30,7 @@ export component SettingsWindow inherits Window {
     always-on-top: true;
     background: transparent;
 
-    property <int> section: 0;
+    in-out property <int> section: 0;
     in property <bool> connected: false;
     in-out property <bool> advanced-mode: false;
 
@@ -80,6 +80,10 @@ export component SettingsWindow inherits Window {
     // interface
     in-out property <string> theme: "dark";
     in-out property <string> accent: "green";
+    // diagnostics (read-only view of the environment profile)
+    in-out property <[string]> profile-summary;
+    in property <string> profile-last-scan: "";
+    in property <bool> profile-scanning: false;
 
     in-out property <[string]> selected-apps;
     in-out property <[string]> selected-browsers;
@@ -92,6 +96,7 @@ export component SettingsWindow inherits Window {
     callback save-apps();
     callback apply-settings();
     callback restart-elevated();
+    callback rescan();
 
     if root.apps-open : AppsPicker {
         x: 12px; y: 8px; width: 720px; height: 404px;
@@ -167,6 +172,7 @@ export component SettingsWindow inherits Window {
                     NavBtn { label: "Ядро"; active: root.section == 6; clicked => { root.section = 6; } }
                     NavBtn { label: "Безопасность"; active: root.section == 7; clicked => { root.section = 7; } }
                     NavBtn { label: "Интерфейс"; active: root.section == 8; clicked => { root.section = 8; } }
+                    NavBtn { label: "Диагностика"; active: root.section == 9; clicked => { root.section = 9; } }
                     Rectangle { vertical-stretch: 1; }
                 }
 
@@ -259,6 +265,12 @@ export component SettingsWindow inherits Window {
                         if root.section == 8 : InterfaceSection {
                             theme <=> root.theme;
                             accent <=> root.accent;
+                        }
+                        if root.section == 9 : DiagSection {
+                            last-scan: root.profile-last-scan;
+                            summary: root.profile-summary;
+                            scanning: root.profile-scanning;
+                            rescan => { root.rescan(); }
                         }
                     }
                 }

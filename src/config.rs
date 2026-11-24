@@ -4,7 +4,7 @@
 //! selector group on top lets the user pin a specific server manually.
 
 use crate::parse::{self, ParsedServer};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::RwLock;
 #[cfg(not(test))]
@@ -138,241 +138,10 @@ fn builtin() -> Vec<ParsedServer> {
         .collect()
 }
 
-/// TUN inbound built from settings (whole-system traffic, needs admin).
-fn tun_inbound(s: &crate::settings::Settings) -> Value {
-    let t = &s.tun;
-    let mut address = vec![t.inet4_address.clone()];
-    if t.ipv6 {
-        address.push("fdfe:dcba:9876::1/126".to_string());
-    }
-    let mut tun = json!({
-        "type": "tun", "tag": "tun-in", "interface_name": crate::wfp::TUN_NAME,
-        "address": address,
-        "mtu": t.mtu,
-        "auto_route": t.auto_route || s.connection.mode.selective(),
-        "strict_route": t.strict_route,
-        "stack": t.stack
-    });
-    if t.bypass_private {
-        // keep LAN/private ranges out of the tunnel (also 127/8 + broadcast)
-        tun["route_exclude_address"] = json!([
-            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-            "127.0.0.0/8", "255.255.255.255/32"
-        ]);
-    }
-    tun
-}
+#[path = "config_build.rs"]
+mod build;
+pub use build::{build_config, build_config_with, build_probe_config, build_probe_config_multi};
 
-fn dns_server(address: &str, tag: &str, detour: &str) -> Value {
-    if address.trim().is_empty() || address == "local" { return json!({"type":"local", "tag":tag}); }
-    let Ok(url) = url::Url::parse(address) else { return json!({"type":"local", "tag":tag}); };
-    let kind = match url.scheme() { "tls" => "tls", "udp" => "udp", _ => "https" };
-    let mut v = json!({"type":kind, "tag":tag, "server":url.host_str().unwrap_or("").trim_matches(['[',']']),
-        "server_port":url.port().unwrap_or(if kind == "https" {443} else if kind == "tls" {853} else {53}), "detour":detour});
-    if tag != "bootstrap" { v["domain_resolver"] = json!("bootstrap"); }
-    if kind == "https" { v["path"] = json!(if url.path() == "/" {"/dns-query"} else {url.path()}); }
-    v
-}
-
-fn build_dns(s: &crate::settings::Settings) -> Option<Value> {
-    let d = &s.dns;
-    let mut servers = vec![dns_server(&d.bootstrap_dns, "bootstrap", "direct"),
-        dns_server(&d.remote_dns, "remote", "select"), dns_server(&d.direct_dns, "direct", "direct")];
-    let mut rules = Vec::new();
-    for rule in s.routing.rules.iter().filter(|r| r.enabled && r.kind != "ip_cidr") {
-        let mut v = json!({});
-        v[&rule.kind] = json!([crate::settings::validation::normalized(rule)]);
-        if rule.action == "block" { v["action"] = json!("reject"); }
-        else { v["action"] = json!("route"); v["server"] = json!(if rule.action == "direct" {"direct"} else if d.fakeip {"fakeip"} else {"remote"}); }
-        rules.push(v);
-    }
-    if s.routing.bypass_ru { rules.push(json!({"domain_suffix":["ru","su","рф"], "action":"route", "server":"direct"})); }
-    let domains: Vec<_> = s.routing.direct_domains.split([',',';',' ','\n','\r','\t']).filter(|d| !d.is_empty()).map(|d| crate::settings::validation::domain(d,true).unwrap_or_else(|_| d.into())).collect();
-    if !domains.is_empty() { rules.push(json!({"domain_suffix":domains, "action":"route", "server":"direct"})); }
-    if s.connection.mode.selective() {
-        if !s.connection.selected().is_empty() { rules.push(json!({"process_path":s.connection.selected(), "action":"route", "server":"remote"})); }
-        rules.push(json!({"action":"route", "server":"direct"}));
-    }
-    if d.fakeip {
-        servers.push(json!({"type":"fakeip", "tag":"fakeip", "inet4_range":"198.18.0.0/15", "inet6_range":"fc00::/18"}));
-        rules.push(json!({"query_type":["A","AAAA"], "action":"route", "server":"fakeip"}));
-    }
-    Some(json!({"servers":servers, "rules":rules, "final":"remote", "strategy":d.strategy, "disable_cache":!d.cache}))
-}
-
-pub fn build_config() -> Value {
-    build_config_with(&crate::settings::get())
-}
-
-pub fn build_config_with(s: &crate::settings::Settings) -> Value {
-    let mut outbounds: Vec<Value> = servers().into_iter().map(|sv| {
-        let mut ob = sv.outbound;
-        // Policy overrides the generated copy, never the imported profile.
-        if !s.security.allow_insecure && ob["tls"]["insecure"] == true {
-            ob["tls"]["insecure"] = json!(false);
-        }
-        ob
-    }).collect();
-    let mut tags: Vec<String> = outbounds
-        .iter()
-        .map(|o| o["tag"].as_str().unwrap_or("").to_string())
-        .collect();
-    // Only seed the automatic group's initial order; never persist a manual pin.
-    if selection().is_none() {
-        if let Some(seed) = crate::startup::seed() {
-            if let Some(i) = tags.iter().position(|t| *t == seed) { let t = tags.remove(i); tags.insert(0, t); }
-        }
-    }
-    // direct outbound: target for bypass rules (LAN / .ru)
-    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
-    outbounds.push(json!({
-        "type": "urltest", "tag": "auto",
-        "outbounds": tags,
-        "url": "https://www.gstatic.com/generate_204",
-        "interval": s.core.urltest_interval, "tolerance": s.core.urltest_tolerance
-    }));
-    // selector on top: default = auto, user can pin any server via Clash API
-    let mut select_tags = vec!["auto".to_string()];
-    select_tags.extend(tags);
-    outbounds.push(json!({
-        "type": "selector", "tag": "select",
-        "outbounds": select_tags
-    }));
-
-    // inbounds: mixed always; system-proxy flag and TUN depend on mode
-    let listen = if s.connection.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
-    let mut mixed = json!({
-        "type": "mixed", "tag": "mixed-in",
-        "listen": listen, "listen_port": s.connection.port
-    });
-    if s.connection.mode == crate::settings::ConnMode::SystemProxy {
-        mixed["set_system_proxy"] = json!(true);
-    }
-    let mut inbounds = vec![mixed];
-    if s.connection.mode.needs_tun() {
-        inbounds.push(tun_inbound(&s));
-    }
-
-    // routing rules (bypass presets). Sniffing is a route action in 1.13+
-    // (the legacy inbound `sniff` field was removed).
-    let mut rules: Vec<Value> = Vec::new();
-    if s.core.sniff {
-        rules.push(json!({ "action": "sniff" }));
-    }
-    if s.connection.mode.needs_tun() {
-        // TUN: intercept DNS so it goes through sing-box (no leaks, fakeip works)
-        rules.push(json!({ "port": 53, "action": "hijack-dns" }));
-    }
-    for rule in s.routing.rules.iter().filter(|r| r.enabled) {
-        let mut v = json!({});
-        v[&rule.kind] = json!([crate::settings::validation::normalized(rule)]);
-        if rule.action == "block" { v["action"] = json!("reject"); }
-        else { v["action"] = json!("route"); v["outbound"] = json!(if rule.action == "direct" {"direct"} else {"select"}); }
-        rules.push(v);
-    }
-    if s.routing.bypass_lan {
-        rules.push(json!({ "ip_is_private": true, "outbound": "direct" }));
-    }
-    if s.routing.bypass_ru {
-        rules.push(json!({ "domain_suffix": [".ru", ".su", ".рф"], "outbound": "direct" }));
-    }
-    // user-defined direct domains (comma/space/newline separated)
-    let custom: Vec<String> = s.routing.direct_domains
-        .split([',', ' ', '\n', '\r', ';', '\t'])
-        .map(|d| d.trim().trim_start_matches('.').to_lowercase())
-        .filter(|d| !d.is_empty())
-        .map(|d| format!(".{d}"))
-        .collect();
-    if !custom.is_empty() {
-        rules.push(json!({ "domain_suffix": custom, "outbound": "direct" }));
-    }
-    if s.routing.block_ads {
-        rules.push(json!({ "rule_set": "ads", "action": "reject" }));
-    }
-    if s.connection.mode.selective() {
-        if !s.connection.selected().is_empty() {
-            rules.push(json!({"process_path": s.connection.selected(), "outbound": "select"}));
-        }
-        rules.push(json!({"outbound": "direct"}));
-    }
-    let mut route = json!({
-        "final": if s.connection.mode.selective() { "direct" } else { "select" }, "find_process": true,
-        "auto_detect_interface": true, "rules": rules
-    });
-    if s.routing.block_ads {
-        route["rule_set"] = json!([{
-            "type": "remote", "tag": "ads", "format": "binary",
-            "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
-            "download_detour": "direct"
-        }]);
-    }
-
-    let mut experimental = json!({
-        "clash_api": crate::security::api_config(9090)
-    });
-    if s.core.cache_file {
-        experimental["cache_file"] = json!({ "enabled": true, "store_fakeip": s.dns.fakeip });
-    }
-
-    let mut cfg = json!({
-        "log": { "level": s.core.log_level, "timestamp": true },
-        "experimental": experimental,
-        "inbounds": inbounds,
-        "outbounds": outbounds,
-        "route": route
-    });
-    if let Some(dns) = build_dns(&s) {
-        cfg["dns"] = dns;
-        // 1.12+: a DNS section requires a default domain resolver for dial
-        // fields (outbound / DNS-server hostnames). Resolve them via local DNS.
-        cfg["route"]["default_domain_resolver"] = json!({
-            "server": "bootstrap", "strategy": s.dns.strategy
-        });
-    }
-    if s.core.ntp_enabled {
-        cfg["ntp"] = json!({
-            "enabled": true, "server": "time.apple.com", "server_port": 123,
-            "interval": "30m", "detour": "direct"
-        });
-    }
-    if s.security.cert_store != "system" {
-        cfg["certificate"] = json!({ "store": s.security.cert_store });
-    }
-    cfg
-}
-
-/// Minimal config for a detached per-server test core on dynamic ports.
-/// Never touches the main tunnel (9090 / 2080).
-pub fn build_probe_config(outbound: &Value, proxy_port: u16, api_port: u16) -> Value {
-    json!({
-        "log": { "level": "error" },
-        "experimental": {
-            "clash_api": crate::security::api_config(api_port)
-        },
-        "inbounds": [
-            { "type": "mixed", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": proxy_port }
-        ],
-        "outbounds": [ crate::security::probe_outbound(outbound) ],
-        "route": { "final": outbound["tag"] }
-    })
-}
-
-/// One probe core holding many outbounds: the Clash delay API can test each
-/// by tag, so a whole chunk of servers is pinged without respawning sing-box.
-/// route.final is required for the delay API to work.
-pub fn build_probe_config_multi(outbounds: &[Value], proxy_port: u16, api_port: u16) -> Value {
-    json!({
-        "log": { "level": "error" },
-        "experimental": {
-            "clash_api": crate::security::api_config(api_port)
-        },
-        "inbounds": [
-            { "type": "mixed", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": proxy_port }
-        ],
-"outbounds": outbounds.iter().map(crate::security::probe_outbound).collect::<Vec<_>>(),
-        "route": { "final": outbounds[0]["tag"] }
-    })
-}
 
 pub fn write_config() -> anyhow::Result<std::path::PathBuf> {
     crate::settings::validate(&crate::settings::get())?;
@@ -386,6 +155,7 @@ pub fn write_config() -> anyhow::Result<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{ConnMode, Settings};
 
     #[test]
     fn merged_snapshot_config_check_only() {
@@ -428,7 +198,12 @@ mod tests {
                 assert_eq!(cfg["dns"]["strategy"], s.dns.strategy);
                 assert_eq!(cfg["dns"]["disable_cache"], !s.dns.cache);
                 assert_eq!(cfg["route"]["default_domain_resolver"]["server"], "bootstrap");
-                assert_eq!(cfg["dns"]["servers"][2]["detour"], "direct");
+                // direct is the default route: no detour on bootstrap/direct (sing-box rejects empty-direct detour);
+                // only the remote resolver detours through the tunnel selector.
+                assert!(cfg["dns"]["servers"][0]["detour"].is_null());
+                let rd = &cfg["dns"]["servers"][1]["detour"];
+                assert!(rd.is_null() || rd == "select"); // local remote has no detour
+                assert!(cfg["dns"]["servers"][2]["detour"].is_null());
                 assert_eq!(cfg["dns"]["servers"].as_array().unwrap().iter().any(|v| v["type"] == "fakeip"), s.dns.fakeip);
                 let back: Settings = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
                 assert_eq!(back, s);
@@ -530,5 +305,128 @@ mod tests {
                 .collect();
         reorder_by_ping(&eq);
         assert_eq!(tags(), vec!["r", "p", "q"]);
+    }
+
+    // --- environment-profile layering into generated config ---
+
+    fn auto_group(cfg: &serde_json::Value) -> Vec<String> {
+        cfg["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "auto")
+            .unwrap()["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn profile_priority_reorders_urltest_group() {
+        set_servers(parse::parse_list(
+            "vless://uuid-1@example.com:443?security=reality&pbk=k&sid=a&sni=www.microsoft.com&fp=chrome#r\n\
+             hy2://pass@example.org:443#h\n\
+             trojan://pw@example.net:443#t",
+        ));
+        let mut s = Settings::default();
+        // default (empty priority) keeps source order
+        assert_eq!(auto_group(&build_config_with(&s)), vec!["vless-000", "hysteria2-001", "trojan-002"]);
+        s.profile.protocol_priority = vec!["reality".into(), "trojan".into(), "hy2".into()];
+        assert_eq!(auto_group(&build_config_with(&s)), vec!["vless-000", "trojan-002", "hysteria2-001"]);
+    }
+
+    #[test]
+    fn ntp_block_only_when_skew_and_user_default() {
+        set_servers(vec![srv("test")]);
+        // no skew -> no ntp
+        assert!(build_config_with(&Settings::default()).get("ntp").is_none());
+        // large skew, user ntp untouched -> injected
+        let mut s = Settings::default();
+        s.profile.clock_skew_ms = Some(200_000);
+        let cfg = build_config_with(&s);
+        assert_eq!(cfg["ntp"]["server"], "time.cloudflare.com");
+        assert_eq!(cfg["ntp"]["enabled"], true);
+        // small skew -> not injected
+        let mut s = Settings::default();
+        s.profile.clock_skew_ms = Some(60_000);
+        assert!(build_config_with(&s).get("ntp").is_none());
+        // user explicitly enabled -> present regardless of skew
+        let mut s = Settings::default();
+        s.core.ntp_enabled = true;
+        assert!(build_config_with(&s).get("ntp").is_some());
+    }
+
+    #[test]
+    fn dns_ipv4_only_when_no_ipv6_and_user_default() {
+        set_servers(vec![srv("test")]);
+        let mut s = Settings::default();
+        s.profile.ipv6_available = Some(false);
+        let cfg = build_config_with(&s);
+        assert_eq!(cfg["dns"]["strategy"], "ipv4_only");
+        assert_eq!(cfg["route"]["default_domain_resolver"]["strategy"], "ipv4_only");
+        // user-explicit strategy wins over the profile
+        let mut s2 = Settings::default();
+        s2.profile.ipv6_available = Some(false);
+        s2.dns.strategy = "prefer_ipv6".into();
+        assert_eq!(build_config_with(&s2)["dns"]["strategy"], "prefer_ipv6");
+        // ipv6 available -> default untouched
+        let mut s3 = Settings::default();
+        s3.profile.ipv6_available = Some(true);
+        assert_eq!(build_config_with(&s3)["dns"]["strategy"], "prefer_ipv4");
+    }
+
+    #[test]
+    fn mtu_layering_profile_under_user() {
+        set_servers(vec![srv("test")]);
+        let tun_mtu = |s: &Settings| -> u64 {
+            build_config_with(s)["inbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["tag"] == "tun-in")
+                .unwrap()["mtu"]
+                .as_u64()
+                .unwrap()
+        };
+        let mut s = Settings::default();
+        s.connection.mode = ConnMode::Tun;
+        s.profile.mtu = Some(1400);
+        assert_eq!(tun_mtu(&s), 1400);
+        // user-explicit mtu wins
+        s.tun.mtu = 1500;
+        assert_eq!(tun_mtu(&s), 1500);
+    }
+
+    /// Writes a full profile-applied config and validates it with the real
+    /// core: `cargo test profile_applied_config_check -- --ignored`
+    #[test]
+    #[ignore]
+    fn profile_applied_config_check() {
+        use crate::profile::Profile;
+        set_servers(parse::parse_list(
+            "vless://uuid-1@example.com:443?security=reality&pbk=3VdUgU3u-Fsngmd5DHS3Mj1IRQyP67d64G4dNvgcogs&sid=abcd&sni=www.microsoft.com&fp=chrome#r\n\
+             hy2://pass@example.org:443#h\n\
+             trojan://pw@example.net:443#t",
+        ));
+        let mut s = Settings::default();
+        s.connection.mode = ConnMode::Tun;
+        s.profile = Profile {
+            last_scan: Some(1_700_000_000_000),
+            udp_blocked: Some(true),
+            tcp443_ok: Some(true),
+            ipv6_available: Some(false),
+            clock_skew_ms: Some(300_000),
+            loss_high: Some(false),
+            protocol_priority: vec!["reality".into(), "trojan".into(), "ss".into(), "vmess".into(), "hy2".into(), "tuic".into()],
+            mtu: None,
+            summary: vec![],
+        };
+        let cfg = build_config_with(&s);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("run").join("config-check-profile.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+        crate::core::CoreManager::check_config(&path).unwrap();
     }
 }

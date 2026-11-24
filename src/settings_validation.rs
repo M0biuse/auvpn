@@ -69,8 +69,7 @@ fn endpoint(value: &str, empty: bool, bootstrap: bool) -> Result<()> {
     Ok(())
 }
 pub fn settings(s: &Settings) -> Result<()> {
-    ensure!(!s.security.kill_switch, "Kill switch unsupported: WFP protection is unverified; separate live approval is required");
-    crate::wfp::validate(s, true)?;
+    crate::guard::validate(s, crate::elevate::is_elevated())?;
     ensure!(!s.connection.allow_lan, "LAN proxy без аутентификации запрещён. Используйте loopback; настройка пользователей LAN пока недоступна.");
     ensure!(["system", "mozilla", "chrome", "none"].contains(&s.security.cert_store.as_str()), "Неизвестное хранилище сертификатов");
     for (i, r) in s.routing.rules.iter().enumerate() { rule(r).map_err(|e| anyhow::anyhow!("Правило {}: {e}", i+1))?; }
@@ -112,6 +111,20 @@ mod tests {
             r.value = "  ".into(); assert!(rule(&r).is_err());
         }
         assert_eq!(domain("ПРИМЕР.РФ",false).unwrap(), "xn--e1afmkfd.xn--p1ai");
+    }
+    #[test]
+    fn kill_switch_gate_follows_prerequisites() {
+        let mut s = Settings::default();
+        s.security.kill_switch = true;
+        assert!(settings(&s).is_err());
+        s.connection.mode = ConnMode::Tun;
+        assert!(settings(&s).is_err());
+        s.dns.remote_dns = "https://1.1.1.1/dns-query".into();
+        s.dns.direct_dns = "udp://1.1.1.1".into();
+        s.dns.bootstrap_dns = "udp://1.1.1.1".into();
+        assert_eq!(settings(&s).is_ok(), crate::elevate::is_elevated());
+        s.security.kill_switch = false;
+        assert!(settings(&s).is_ok());
     }
     #[test]
     fn dns_boundaries_and_overlap() {

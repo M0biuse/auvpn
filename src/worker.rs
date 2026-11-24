@@ -66,6 +66,18 @@ mod admin_tests {
     }
 
     #[test]
+    fn auto_update_due_boundaries() {
+        assert!(!auto_update_due(false, 60, Duration::from_secs(3600)));
+        assert!(!auto_update_due(true, 0, Duration::from_secs(u64::from(u32::MAX) * 60)));
+        assert!(!auto_update_due(true, 60, Duration::from_secs(3599)));
+        assert!(auto_update_due(true, 60, Duration::from_secs(3600)));
+        assert!(auto_update_due(true, 60, Duration::from_secs(3601)));
+        assert!(!auto_update_due(true, 1, Duration::from_secs(59)));
+        assert!(auto_update_due(true, 1, Duration::from_secs(60)));
+        assert!(!auto_update_due(true, 60, Duration::ZERO));
+    }
+
+    #[test]
     fn blocks_all_tun_modes_without_uac() {
         use settings::ConnMode::*;
         for mode in [Tun, SelectiveApps, SelectiveBrowsers] {
@@ -75,6 +87,11 @@ mod admin_tests {
         assert!(check_admin(Proxy, false).is_ok());
         assert!(check_admin(SystemProxy, false).is_ok());
     }
+}
+
+/// Pure timer predicate for silent subscription auto-update (0 min = off).
+pub fn auto_update_due(auto_update: bool, interval_min: u32, elapsed: Duration) -> bool {
+    auto_update && interval_min > 0 && elapsed >= Duration::from_secs(u64::from(interval_min) * 60)
 }
 
 /// Commands sent from the UI thread to the core worker.
@@ -210,11 +227,13 @@ fn start_tunnel(mgr: &mut CoreManager, weak: &slint::Weak<MainWindow>) -> bool {
         }
         Err(e) => {
             let cleanup = mgr.stop_for_restart();
+            let msg = format!("{e}; cleanup: {cleanup:?}");
+            let _ = std::fs::write(crate::config::data_dir().join("last-error.txt"), &msg);
             push(weak, move |ui| {
                 ui.set_busy(false);
                 ui.set_au_tip("Подключить".into());
                 ui.set_connected(false);
-                ui.set_error_text(format!("{e}; cleanup: {cleanup:?}").into());
+                ui.set_error_text(msg.into());
             });
             false
         }
@@ -232,9 +251,45 @@ pub fn spawn(
         // Startup assessment uses the cached list. Subscription replacement is
         // explicit, so late downloads cannot overwrite scans or restart a VPN.
         let mut connected = false;
+        let mut last_update = std::time::Instant::now();
         loop {
-            match rx_cmd.recv_timeout(Duration::from_secs(1)) {
-                Ok(Command::Toggle) => {
+            let cmd = match rx_cmd.recv_timeout(Duration::from_secs(1)) {
+                Ok(c) => Some(c),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let state = mgr.running();
+                    if connected && !matches!(state, Ok(true)) {
+                        connected = false;
+                        let message = match state {
+                            Ok(_) => "Ядро завершилось неожиданно; guard сохранён, если был установлен".to_string(),
+                            Err(e) => format!("Core lifecycle: {e}"),
+                        };
+                        push(&weak, move |ui| {
+                            ui.set_connected(false);
+                            ui.set_au_tip("Подключить".into());
+                            ui.set_error_text(message.into());
+                        });
+                    } else if let Err(e) = state {
+                        eprintln!("Core lifecycle: {e}");
+                    }
+                    crate::control::poll();
+                    let sub = settings::get().subscription;
+                    if auto_update_due(sub.auto_update, sub.interval_min, last_update.elapsed()) {
+                        // Silent refresh: never restart the core or touch UI states.
+                        if let Err(e) = fetch::fetch_list().and_then(|text| import_and_apply(&text, |_| Ok(()))) {
+                            eprintln!("Subscription auto-update: {e}");
+                        }
+                        last_update = std::time::Instant::now();
+                    }
+                    None
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Err(e) = mgr.stop() { eprintln!("Worker cleanup: {e}"); }
+                    break;
+                }
+            };
+            let Some(cmd) = cmd else { continue };
+            match cmd {
+                Command::Toggle => {
                     if connected {
                         if let Err(e) = mgr.stop() {
                             push(&weak, move |ui| ui.set_error_text(format!("Отключение не завершено: {e}").into()));
@@ -249,12 +304,13 @@ pub fn spawn(
                         connected = start_tunnel(&mut mgr, &weak);
                     }
                 }
-                Ok(Command::Update) => {
+                Command::Update => {
+                    last_update = std::time::Instant::now();
                     panel::reset_tests(&tests);
                     let fetched = settings::validate(&settings::get()).and_then(|_| fetch::fetch_list());
                     connected = do_update(&mut mgr, connected, &weak, &tests, fetched, true);
                 }
-                Ok(Command::Select(tag)) => {
+                Command::Select(tag) => {
                     // a manual pin overrides any scenario preset
                     scenarios::set_active(None);
                     config::set_selection(tag.as_deref());
@@ -266,7 +322,7 @@ pub fn spawn(
                         }
                     }
                 }
-                Ok(Command::Scenario(id)) => {
+                Command::Scenario(id) => {
                     if id < 0 {
                         scenarios::set_active(None);
                         config::set_selection(None);
@@ -291,13 +347,14 @@ pub fn spawn(
                         });
                     }
                 }
-                Ok(Command::ApplySettings(new)) => {
+                Command::ApplySettings(new) => {
                     if connected {
                         if let Err(e) = check_admin(new.connection.mode, crate::elevate::is_elevated()) {
                             push(&weak, move |ui| ui.set_error_text(e.to_string().into()));
                             continue;
                         }
                     }
+                    let autostart = new.general.autostart;
                     let effect = match crate::settings_transaction::apply(&mut mgr, new, connected) {
                         Ok(state) => { connected = state; settings::Effect::AppOnly },
                         Err(e) => {
@@ -313,29 +370,11 @@ pub fn spawn(
                     let _ = effect;
                     if connected { let _ = apply_selection(&mgr); }
                     push(&weak, |ui| ui.set_error_text(crate::security::warning().into()));
-                }
-                Ok(Command::Shutdown) => {
-                    if let Err(e) = mgr.stop() { eprintln!("Worker cleanup: {e}"); }
-                    break;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let state = mgr.running();
-                    if connected && !matches!(state, Ok(true)) {
-                        connected = false;
-                        let message = match state {
-                            Ok(_) => "Ядро завершилось неожиданно; guard сохранён, если был установлен".to_string(),
-                            Err(e) => format!("Core lifecycle: {e}"),
-                        };
-                        push(&weak, move |ui| {
-                            ui.set_connected(false);
-                            ui.set_au_tip("Подключить".into());
-                            ui.set_error_text(message.into());
-                        });
-                    } else if let Err(e) = state {
-                        eprintln!("Core lifecycle: {e}");
+                    if let Err(e) = crate::autostart::sync(autostart) {
+                        push(&weak, move |ui| ui.set_error_text(format!("Автозапуск: {e}").into()));
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Command::Shutdown => {
                     if let Err(e) = mgr.stop() { eprintln!("Worker cleanup: {e}"); }
                     break;
                 }

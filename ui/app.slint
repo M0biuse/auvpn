@@ -181,8 +181,8 @@ export component MainWindow inherits Window {
     always-on-top: true;
     background: transparent;
 
-    in property <bool> startup-running: false;
-    in property <string> startup-text: "";
+    in property <bool> profile-running: false;
+    in property <string> profile-text: "";
     in property <bool> connected: false;
     in property <bool> busy: false;
     in property <bool> updating: false;      // refresh-button spin (update only)
@@ -263,8 +263,8 @@ export component MainWindow inherits Window {
         i1 := DockIcon {
             x: i0.x + i0.width + 16px;
             y: root.dock-mode == 1 ? parent.height - 4px - self.height : (root.dock-mode == 2 ? 8px : parent.height - 12px - self.height);
-            title: root.startup-text != "" ? root.startup-text : "Серверы";
-            spinning: root.startup-running;
+            title: root.profile-text != "" ? root.profile-text : "Серверы";
+            spinning: root.profile-running;
             active: root.active-index == 1;
             mode: root.dock-mode;
             hovered: hover.has-hover && hover.mouse-x >= self.x && hover.mouse-x <= self.x + self.width;
@@ -349,13 +349,15 @@ export component MainWindow inherits Window {
             }
             clicked => {
                 if (self.dragged) { return; }
-                if (i0.hovered) { root.dock-clicked(0); }
-                else if (i1.hovered) { root.dock-clicked(1); }
-                else if (i2.hovered) { root.dock-clicked(2); }
-                else if (i3.hovered) { root.dock-clicked(3); }
-                else if (i4.hovered) { root.dock-clicked(4); }
-                else if (i5.hovered) { root.dock-clicked(5); }
-                else if (i6.hovered) { root.dock-clicked(6); }
+                // route by click position, not hover flags: synthetic clicks
+                // (MCP/automation) and fast taps may not produce a move first
+                if (self.mouse-x >= i0.x && self.mouse-x <= i0.x + i0.width) { root.dock-clicked(0); }
+                else if (self.mouse-x >= i1.x && self.mouse-x <= i1.x + i1.width) { root.dock-clicked(1); }
+                else if (self.mouse-x >= i2.x && self.mouse-x <= i2.x + i2.width) { root.dock-clicked(2); }
+                else if (self.mouse-x >= i3.x && self.mouse-x <= i3.x + i3.width) { root.dock-clicked(3); }
+                else if (self.mouse-x >= i4.x && self.mouse-x <= i4.x + i4.width) { root.dock-clicked(4); }
+                else if (self.mouse-x >= i5.x && self.mouse-x <= i5.x + i5.width) { root.dock-clicked(5); }
+                else if (self.mouse-x >= i6.x && self.mouse-x <= i6.x + i6.width) { root.dock-clicked(6); }
             }
         }
     }

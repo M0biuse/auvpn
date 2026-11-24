@@ -242,16 +242,16 @@ export component CoreSection inherits VerticalLayout {
 export component SecuritySection inherits VerticalLayout {
     in property <string> warning;
     Text { text: root.warning; color: Theme.caution; font-size: 11px; wrap: word-wrap; }
-    Text { text: "WFP действует пока жива сессия приложения; закрытие/сбой снимает фильтры. Ядро и loopback исключены. Selective apps не защищены глобально."; color: Theme.text-hint; font-size: 11px; wrap: word-wrap; }
+    Text { text: "Статические WFP-фильтры переживают закрытие/сбой приложения: сеть остаётся заблокированной до перезагрузки Windows или auvpn.exe --guard-release (от администратора). Ядро и loopback исключены. Требуется full TUN и права администратора."; color: Theme.text-hint; font-size: 11px; wrap: word-wrap; }
     in-out property <bool> kill-switch: false;
     in-out property <bool> allow-insecure: false;
     in-out property <string> cert-store: "system";
     in property <bool> advanced: false;
     spacing: 4px;
     SettingRow {
-        label: "Kill switch (WFP, не проверен)";
-        desc: "Включение недоступно до проверки жизненного цикла и утечек. strict_route не является kill switch.";
-        TestBtn { label: root.kill-switch ? "Сбросить старый флаг" : "Недоступно"; disabled: !root.kill-switch; clicked => { root.kill-switch = false; } }
+        label: "Kill switch (WFP)";
+        desc: "Блокирует трафик вне туннеля. После сбоя приложения сеть заблокирована до перезагрузки или --guard-release.";
+        ToggleSwitch { on: root.kill-switch; toggled => { root.kill-switch = !root.kill-switch; } }
     }
     SettingRow {
         label: "Разрешить небезопасный TLS";
@@ -270,6 +270,48 @@ export component SecuritySection inherits VerticalLayout {
                 else if str == "Пустое (только явные CA)" { root.cert-store = "none"; }
                 else { root.cert-store = "system"; }
             }
+        }
+    }
+}
+
+// 9: Диагностика — read-only environment profile findings + manual rescan.
+export component DiagSection inherits VerticalLayout {
+    in property <string> last-scan: "";
+    in property <[string]> summary;
+    in property <bool> scanning: false;
+    callback rescan();
+    spacing: 4px;
+    Text {
+        text: "Профиль окружения";
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text-strong;
+    }
+    Text {
+        text: root.last-scan == "" ? "Скан ещё не выполнялся." : "Последний скан: " + root.last-scan;
+        font-size: 11px;
+        color: Theme.text-hint;
+        wrap: word-wrap;
+    }
+    Text {
+        text: "Профиль применяется только к настройкам, которые вы не меняли вручную. Выбор сервера остаётся ручным.";
+        font-size: 10px;
+        color: Theme.text-faint;
+        wrap: word-wrap;
+    }
+    for line in root.summary : Text {
+        text: "• " + line;
+        font-size: 11px;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        TestBtn {
+            label: root.scanning ? "Скан идёт…" : "Пересканировать";
+            highlighted: true;
+            disabled: root.scanning;
+            clicked => { root.rescan(); }
         }
     }
 }

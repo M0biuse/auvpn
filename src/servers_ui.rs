@@ -16,19 +16,19 @@ pub fn wire(
 ) -> slint::Timer {
     win.on_ping_all({
         let tx = tx_test.clone();
-        move || { crate::startup::invalidate(); let _ = tx.send(panel::TestCmd::PingAll); }
+        move || { crate::profiler::invalidate(); let _ = tx.send(panel::TestCmd::PingAll); }
     });
     win.on_speed_all({
         let tx = tx_test.clone();
-        move || { crate::startup::invalidate(); let _ = tx.send(panel::TestCmd::SpeedAll); }
+        move || { crate::profiler::invalidate(); let _ = tx.send(panel::TestCmd::SpeedAll); }
     });
     win.on_ping_one({
         let tx = tx_test.clone();
-        move |tag| { crate::startup::invalidate(); let _ = tx.send(panel::TestCmd::PingOne(tag.to_string())); }
+        move |tag| { crate::profiler::invalidate(); let _ = tx.send(panel::TestCmd::PingOne(tag.to_string())); }
     });
     win.on_speed_one({
         let tx = tx_test.clone();
-        move |tag| { crate::startup::invalidate(); let _ = tx.send(panel::TestCmd::SpeedOne(tag.to_string())); }
+        move |tag| { crate::profiler::invalidate(); let _ = tx.send(panel::TestCmd::SpeedOne(tag.to_string())); }
     });
 
     let sel_override: std::rc::Rc<std::cell::RefCell<Option<(Option<String>, std::time::Instant)>>> =
@@ -106,7 +106,7 @@ pub fn wire(
         let pw = win.as_weak();
         let ov = sel_override.clone();
         move |tag| {
-            crate::startup::invalidate();
+            crate::profiler::invalidate();
             let t = tag.to_string();
             *ov.borrow_mut() = Some((Some(t.clone()), std::time::Instant::now()));
             if let Some(p) = pw.upgrade() {
@@ -124,7 +124,7 @@ pub fn wire(
         let pw = win.as_weak();
         let ov = sel_override.clone();
         move || {
-            crate::startup::invalidate();
+            crate::profiler::invalidate();
             let Some(p) = pw.upgrade() else { return };
             if p.get_auto_mode() {
                 // auto -> manual: freeze the currently effective server as the pin

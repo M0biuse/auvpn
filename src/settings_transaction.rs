@@ -10,7 +10,7 @@ fn write(s: &settings::Settings, path: &std::path::Path) -> Result<()> {
 }
 pub fn apply(mgr: &mut CoreManager, new: settings::Settings, connected: bool) -> Result<bool> {
     settings::validate(&new)?;
-    crate::wfp::validate(&new, crate::elevate::is_elevated())?;
+    crate::guard::validate(&new, crate::elevate::is_elevated())?;
     if connected { anyhow::ensure!(!new.connection.mode.needs_tun() || crate::elevate::is_elevated(), "TUN требует права администратора"); }
     let old = settings::get();
     let dir = config::data_dir();

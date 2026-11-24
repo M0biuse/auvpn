@@ -9,7 +9,7 @@ const CLASH_API: &str = "http://127.0.0.1:9090";
 pub struct CoreManager {
     child: Option<Child>,
     job: Option<crate::core_job::Job>,
-    guard: Option<crate::wfp::Guard>,
+    guard: Option<crate::guard::Guard>,
 }
 
 impl CoreManager {
@@ -41,9 +41,9 @@ impl CoreManager {
         }
         Self::check_config(config_path)?;
         let s = crate::settings::get();
-        crate::wfp::validate(&s, crate::elevate::is_elevated())?;
+        crate::guard::validate(&s, crate::elevate::is_elevated())?;
         if s.security.kill_switch && self.guard.is_none() {
-            self.guard = Some(crate::wfp::Guard::install(&Self::exe_path())?);
+            self.guard = Some(crate::guard::Guard::install(&Self::exe_path())?);
         }
         let log = std::fs::File::create(crate::config::data_dir().join("core.log"))?;
         use std::os::windows::process::CommandExt;
@@ -95,7 +95,7 @@ impl CoreManager {
         self.release_guard()
     }
     pub fn release_guard(&mut self) -> anyhow::Result<()> {
-        if let Some(g) = self.guard.as_mut() { g.close()?; }
+        if let Some(g) = self.guard.as_mut() { g.release()?; }
         self.guard = None;
         Ok(())
     }
@@ -201,11 +201,18 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn saved_kill_switch_rejected_before_spawn() {
+    fn saved_kill_switch_requires_prerequisites_before_spawn() {
         let mut s = crate::settings::Settings::default();
         s.security.kill_switch = true;
         s.connection.mode = crate::settings::ConnMode::Tun;
-        assert!(crate::settings::validate(&s).unwrap_err().to_string().contains("unsupported"));
+        // Default DNS ("local"/empty) is not IP-literal: rejected regardless of elevation.
+        assert!(crate::settings::validate(&s).is_err());
+        s.dns.remote_dns = "https://1.1.1.1/dns-query".into();
+        s.dns.direct_dns = "udp://1.1.1.1".into();
+        s.dns.bootstrap_dns = "udp://1.1.1.1".into();
+        assert!(crate::guard::validate(&s, false).is_err());
+        assert!(crate::guard::validate(&s, true).is_ok());
+        assert_eq!(crate::settings::validate(&s).is_ok(), crate::elevate::is_elevated());
     }
 }
 

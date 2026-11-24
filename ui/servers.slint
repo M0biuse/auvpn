@@ -97,10 +97,10 @@ export component ServerWindow inherits Window {
     always-on-top: true;
     background: transparent;
 
-    in property <bool> startup-running: false;
-    in property <string> startup-text: "";
-    in property <int> startup-done: 0;
-    in property <int> startup-total: 0;
+    in property <bool> profile-running: false;
+    in property <string> profile-text: "";
+    in property <int> profile-done: 0;
+    in property <int> profile-total: 0;
     in property <[ServerRow]> rows;
     in property <bool> any-testing: false;
     in property <int> progress-kind: 0;   // 0 idle, 1 ping, 2 speed
@@ -145,19 +145,19 @@ export component ServerWindow inherits Window {
             spacing: 6px;
 
             Text {
-                visible: root.startup-text != "";
-                text: root.startup-text;
+                visible: root.profile-text != "";
+                text: root.profile-text;
                 color: Theme.text-hint;
                 font-size: 11px;
                 overflow: elide;
             }
             Rectangle {
-                visible: root.startup-running && root.startup-total > 0;
+                visible: root.profile-running && root.profile-total > 0;
                 height: 3px;
                 background: Theme.hairline;
                 Rectangle {
                     height: 3px;
-                    width: parent.width * root.startup-done / Math.max(1, root.startup-total);
+                    width: parent.width * root.profile-done / Math.max(1, root.profile-total);
                     background: Theme.accent;
                 }
             }

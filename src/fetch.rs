@@ -51,9 +51,16 @@ fn fetch_with(mut download: impl FnMut(&str) -> Option<String>) -> anyhow::Resul
     Ok(parts.join("\n"))
 }
 
+/// Configured User-Agent, falling back to the app default when blank.
+fn user_agent(configured: &str) -> String {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() { "auvpn/0.1".into() } else { trimmed.to_string() }
+}
+
 pub fn fetch_list() -> anyhow::Result<String> {
+    let ua = user_agent(&crate::settings::get().subscription.user_agent);
     fetch_with(|src| {
-        ureq::get(src).timeout(Duration::from_secs(10)).set("User-Agent", "auvpn/0.1")
+        ureq::get(src).timeout(Duration::from_secs(10)).set("User-Agent", &ua)
             .call().ok()?.into_string().ok()
     })
 }
@@ -61,6 +68,14 @@ pub fn fetch_list() -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_agent_falls_back_when_blank() {
+        assert_eq!(user_agent(""), "auvpn/0.1");
+        assert_eq!(user_agent(" \t "), "auvpn/0.1");
+        assert_eq!(user_agent("MyAgent/2.0"), "MyAgent/2.0");
+        assert_eq!(user_agent("  MyAgent/2.0  "), "MyAgent/2.0");
+    }
 
     #[test]
     fn merges_sources_and_uses_independent_cache() {

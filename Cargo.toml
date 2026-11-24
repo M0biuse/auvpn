@@ -15,18 +15,23 @@ raw-window-handle = "0.6"
 base64 = "0.22"
 url = "2"
 percent-encoding = "2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Rpc", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Services", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_IO", "Win32_Storage_FileSystem", "Win32_Security_Authorization"] }
-
-[[bin]]
-name = "guard_service"
-path = "src/guard_service.rs"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Rpc", "Win32_NetworkManagement_WindowsFilteringPlatform", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_Console", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 # Live-reload UI: cargo build --features live (+ $env:SLINT_LIVE_PREVIEW="1")
 live = ["slint/live-preview"]
+# Dev-only embedded MCP server for AI/runtime UI inspection (NEVER in release):
+# cargo build --features mcp, run with SLINT_MCP_PORT set. See dev.ps1 -Mcp.
+mcp = ["slint/mcp"]
 
 [build-dependencies]
 slint-build = "1"
+
+[dev-dependencies]
+# Headless UI snapshot tests only (never in release builds).
+slint = { version = "1", features = ["renderer-software"] }
+i-slint-backend-testing = { version = "1", features = ["renderer-software"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]
 lto = true

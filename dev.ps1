@@ -3,15 +3,13 @@
 #   .\dev.ps1            build (if needed) + run + watch .rs for auto-rebuild
 #   .\dev.ps1 -NoWatch   build + run, no Rust watcher (UI still live-reloads)
 #   .\dev.ps1 -BuildOnly just build with the live feature
-#
-# UI changes (ui/app.slint) apply LIVE — no rebuild, no restart.
-# Rust changes (src/*.rs, Cargo.toml) trigger an automatic rebuild + restart.
-#
-# Requires the `live` feature + SLINT_LIVE_PREVIEW=1 (set below).
+#   .\dev.ps1 -Mcp       + embedded Slint MCP server on 127.0.0.1:$env:AUVPN_MCP_PORT (default 9315)
+#                        -> runtime UI inspection: element tree, click_element, take_screenshot
 
 param(
     [switch]$NoWatch,
-    [switch]$BuildOnly
+    [switch]$BuildOnly,
+    [switch]$Mcp
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,11 +21,20 @@ $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Pa
 $exe  = Join-Path $targetDir "debug\auvpn.exe"
 
 $env:SLINT_LIVE_PREVIEW = "1"
+$features = "live"
+if ($Mcp) {
+    $features = "live,mcp"
+    # Build-time: keep element ids/source locations for the MCP tree.
+    $env:SLINT_EMIT_DEBUG_INFO = "1"
+    # Runtime: bind the MCP server to localhost.
+    if (-not $env:AUVPN_MCP_PORT) { $env:AUVPN_MCP_PORT = "9315" }
+    $env:SLINT_MCP_PORT = $env:AUVPN_MCP_PORT
+}
 
 function Build-Live {
     Push-Location $root
     try {
-        cargo build --features live 2>&1 | Select-Object -Last 4
+        cargo build --features $features 2>&1 | Select-Object -Last 4
         if ($LASTEXITCODE -ne 0) { throw "build failed" }
     } finally { Pop-Location }
 }
@@ -51,6 +58,7 @@ if ($BuildOnly) { Write-Host "build done"; return }
 Stop-App
 Start-App
 Write-Host "app running. Edit ui/app.slint -> changes apply live." -ForegroundColor Green
+if ($Mcp) { Write-Host "MCP endpoint: http://127.0.0.1:$env:SLINT_MCP_PORT/mcp (Streamable HTTP / JSON-RPC)" -ForegroundColor Cyan }
 
 if ($NoWatch) {
     Write-Host "Rust watcher disabled (-NoWatch). Re-run dev.ps1 after .rs changes."

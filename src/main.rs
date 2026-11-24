@@ -2,10 +2,13 @@
 
 slint::include_modules!();
 
+mod autostart;
 mod config;
+mod control;
 mod core;
 mod security;
-mod wfp;
+mod guard;
+mod guard_cli;
 mod core_job;
 mod settings_transaction;
 mod dock;
@@ -13,13 +16,16 @@ mod elevate;
 mod fetch;
 mod panel;
 mod parse;
+mod profile;
+mod profile_ui;
+mod profiler;
+mod profiler_io;
 mod scenarios;
 mod settings;
 mod settings_ui;
 mod servers_ui;
 mod status;
 mod tester;
-mod startup;
 mod theme;
 mod win;
 mod worker;
@@ -40,7 +46,20 @@ fn hwnd_of(win: &slint::Window) -> Option<win::Hwnd> {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Recovery CLI runs before any window exists and exits afterwards.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(action) = guard_cli::parse(&args).map_err(|e| anyhow::anyhow!(e))? {
+        return guard_cli::run(action);
+    }
+    // Control client: queue a command for the running instance (AUVPN_CONTROL=1).
+    if let Some(pos) = args.iter().position(|a| a == "--ctl") {
+        let cmd = args.get(pos + 1).ok_or_else(|| anyhow::anyhow!("--ctl requires a command"))?;
+        control::queue(cmd)?;
+        println!("AUVPN control: queued '{cmd}'");
+        return Ok(());
+    }
     settings::init();
+    let _ = autostart::sync(settings::get().general.autostart);
     config::init();
     let ui = MainWindow::new()?;
     let weak = ui.as_weak();
@@ -86,25 +105,9 @@ fn main() -> anyhow::Result<()> {
 
     let _rows_timer = servers_ui::wire(&servers_win, rx, tx_test.clone(), tx_cmd.clone());
 
-    let startup = startup::spawn(&tests);
-    let startup_timer = slint::Timer::default();
-    {
-        let mw = weak.clone();
-        let pw = servers_win.as_weak();
-        startup_timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
-            let s = startup::snapshot();
-            if let Some(m) = mw.upgrade() {
-                m.set_startup_running(s.running);
-                m.set_startup_text(s.text.clone().into());
-            }
-            if let Some(p) = pw.upgrade() {
-                p.set_startup_text(s.text.into());
-                p.set_startup_done(s.done as i32);
-                p.set_startup_total(s.total as i32);
-                p.set_startup_running(s.running);
-            }
-        });
-    }
+    // First-launch environment scan; the manual server flow is unaffected.
+    let (profiler_handle, _profile_timer) =
+        profile_ui::spawn_and_wire(&weak, &servers_win.as_weak(), &tests);
     let worker = worker::spawn(weak.clone(), tests.clone(), rx_cmd);
 
     let click_tx = tx_cmd.clone();
@@ -284,8 +287,8 @@ fn main() -> anyhow::Result<()> {
         }
     };
     ui.on_dock_clicked(move |index| {
-        if matches!(index, 3 | 6) { startup::cancel(); }
-        if index == 2 { startup::invalidate(); }
+        if matches!(index, 3 | 6) { profiler::cancel(); }
+        if index == 2 { profiler::invalidate(); }
         match index {
             3 => {
                 // connecting takes priority over any running manual test
@@ -350,14 +353,14 @@ fn main() -> anyhow::Result<()> {
         let tx = tx_cmd.clone();
         let stop = test_stop.clone();
         move |id| {
-            startup::cancel();
+            profiler::cancel();
             stop.store(true, Ordering::Relaxed);
             let _ = tx.send(worker::Command::Scenario(id));
         }
     });
     home_win.on_reset_scenario({
         let tx = tx_cmd.clone();
-        move || { startup::cancel(); let _ = tx.send(worker::Command::Scenario(-1)); }
+        move || { profiler::cancel(); let _ = tx.send(worker::Command::Scenario(-1)); }
     });
 
     // home popup state: scenario pin + connection, refreshed while open
@@ -393,7 +396,7 @@ fn main() -> anyhow::Result<()> {
         let hw = home_win.as_weak();
         move || {
             if let Some(st) = stw.upgrade() {
-                startup::invalidate();
+                profiler::invalidate();
                 let s = settings_ui::from_ui(&st);
                 // apply theme/accent immediately (AppOnly, no core restart)
                 theme::apply(&s, &mw, &pw, &sw, &hw, &stw);
@@ -404,6 +407,16 @@ fn main() -> anyhow::Result<()> {
     // TUN needs admin: relaunch elevated via UAC and exit this instance
     settings_win.on_restart_elevated(|| {
         elevate::restart_elevated();
+    });
+    // Diagnostics: manual environment rescan; ignored while one is running.
+    settings_win.on_rescan({
+        let tests = tests.clone();
+        move || {
+            if profiler::snapshot().running {
+                return;
+            }
+            let _ = profiler::spawn(&tests);
+        }
     });
     let settings_timer = slint::Timer::default();
     {
@@ -417,6 +430,7 @@ fn main() -> anyhow::Result<()> {
             if let (Some(st), Some(m)) = (stw.upgrade(), mw.upgrade()) {
                 st.set_connected(m.get_connected());
                 st.set_elevated(elevate::is_elevated());
+                settings_ui::refresh_profile(&st);
             }
         });
     }
@@ -461,9 +475,9 @@ fn main() -> anyhow::Result<()> {
     dock::wire(&ui, follow);
 
     ui.run()?;
-    startup::cancel();
+    profiler::cancel();
     let _ = tx_cmd.send(worker::Command::Shutdown);
     let _ = worker.join();
-    let _ = startup.join();
+    if let Some(h) = profiler_handle { let _ = h.join(); }
     Ok(())
 }

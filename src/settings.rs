@@ -13,6 +13,7 @@
 //! The UI collects edits and fires one explicit "Apply" (Throne-style OK/Apply),
 //! the worker calls [`apply`] and restarts the core only when needed.
 
+use crate::profile::Profile;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::RwLock;
@@ -247,6 +248,8 @@ pub struct Settings {
     pub core: Core,
     pub security: Security,
     pub interface: Interface,
+    /// Environment profile layer (separate from the explicit user sections).
+    pub profile: Profile,
 }
 
 impl Settings {
@@ -313,6 +316,18 @@ pub fn save(s: &Settings) -> anyhow::Result<()> {
     let tmp = p.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(s)?)?;
     std::fs::rename(&tmp, &p)?;
+    Ok(())
+}
+
+/// Persist a profile-only update (AppOnly): refresh the in-memory store and
+/// write it to disk. Used by the environment profiler so config generation
+/// sees the new layer without going through the core-restart apply pipeline.
+pub fn save_profile(profile: Profile) -> anyhow::Result<()> {
+    let mut cur = store().write().unwrap();
+    let mut new = cur.clone();
+    new.profile = profile;
+    save(&new)?;
+    *cur = new;
     Ok(())
 }
 
