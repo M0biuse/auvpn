@@ -14,12 +14,14 @@ mod settings_transaction;
 mod dock;
 mod elevate;
 mod fetch;
+mod island;
 mod panel;
 mod parse;
 mod profile;
 mod profile_ui;
 mod profiler;
 mod profiler_io;
+mod profiler_steps;
 mod scenarios;
 mod settings;
 mod settings_ui;
@@ -28,6 +30,7 @@ mod status;
 mod tester;
 mod theme;
 mod win;
+mod win_island;
 mod worker;
 
 use raw_window_handle::HasWindowHandle;
@@ -105,9 +108,9 @@ fn main() -> anyhow::Result<()> {
 
     let _rows_timer = servers_ui::wire(&servers_win, rx, tx_test.clone(), tx_cmd.clone());
 
-    // First-launch environment scan; the manual server flow is unaffected.
-    let (profiler_handle, _profile_timer) =
-        profile_ui::spawn_and_wire(&weak, &servers_win.as_weak(), &tests);
+    // Mirror profiler progress into the dock + servers banners (manual rescan).
+    // The first-launch scan itself is owned by the island gate below.
+    let _profile_timer = profile_ui::wire_timer(&weak, &servers_win.as_weak());
     let worker = worker::spawn(weak.clone(), tests.clone(), rx_cmd);
 
     let click_tx = tx_cmd.clone();
@@ -472,9 +475,19 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    dock::wire(&ui, follow);
+    // First-launch gate: when the machine has never been scanned, show the
+    // Status Island and reveal the dock only once the environment scan passes.
+    // Otherwise (already scanned) keep the old behaviour: dock immediately.
+    let should_scan = settings::get().profile.last_scan.is_none();
+    let profiler_handle = if should_scan {
+        Some(island::gate_first_scan(&ui, &weak, &tests, follow))
+    } else {
+        dock::wire(&ui, follow);
+        ui.show()?;
+        None
+    };
 
-    ui.run()?;
+    slint::run_event_loop()?;
     profiler::cancel();
     let _ = tx_cmd.send(worker::Command::Shutdown);
     let _ = worker.join();

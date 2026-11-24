@@ -1,0 +1,370 @@
+// AUVPN — Status Island: the startup environment-scan gate.
+//
+// A bottom-anchored pill (collapsed) that morphs into a 320px card on hover,
+// with up to two stacked "peek" layers behind the pill. Reproduced from the
+// kokonutui Status Island reference, adapted to Slint + the Theme tokens:
+//   MORPH  (reshape / peek)  ~ cubic-bezier(0.34, 1.56, 0.64, 1) 450ms
+//   SWAP   (content enter/exit) cubic-bezier(0.23, 1, 0.32, 1) 220ms, y ±6px
+//   CHECK  pop-in            300ms, 80ms delay (pathLength is not animatable)
+// Slint has no blur and no spring; those are approximated (see report).
+// The window is a FIXED 380x300 — the pill/card are sized from content, but the
+// window never is (project rule).
+
+import { Theme } from "theme.slint";
+
+// One step row, mirrored from `profiler::Step` by island.rs.
+export struct IslandStep {
+    label: string,
+    detail: string,
+    status: int,      // 0 waiting, 1 running, 2 done, 3 error
+    progress: float,  // 0..=1 determinate, <0 indeterminate
+}
+
+// 16px status icon: waiting ring, running spinner, done check, error "!".
+component StatusIcon inherits Rectangle {
+    in property <int> status: 0;
+    in property <float> progress: -1;
+    in property <bool> reduced: false;
+    width: 16px;
+    height: 16px;
+
+    property <angle> spin: 0deg;
+    spin-timer := Timer {
+        interval: 16ms;
+        running: root.status == 1 && !root.reduced;
+        triggered => { root.spin = root.spin + 6deg; }
+    }
+    changed status => { if (root.status != 1) { root.spin = 0deg; } }
+
+    // waiting: faint hollow ring
+    Rectangle {
+        visible: root.status == 0;
+        x: 1px; y: 1px; width: 14px; height: 14px;
+        border-radius: 7px;
+        border-width: 1.5px;
+        border-color: Theme.island-ring-track;
+        background: transparent;
+    }
+
+    // running: track ring + rotating accent arc (indeterminate sweep)
+    Rectangle {
+        visible: root.status == 1;
+        x: 1px; y: 1px; width: 14px; height: 14px;
+        border-radius: 7px;
+        border-width: 2px;
+        border-color: Theme.island-ring-track;
+        background: transparent;
+    }
+    Path {
+        visible: root.status == 1;
+        x: 0; y: 0; width: 16px; height: 16px;
+        viewbox-width: 24; viewbox-height: 24;
+        commands: "M12 2a10 10 0 0 1 10 10";
+        fill: transparent;
+        stroke: Theme.accent;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        transform-rotation: root.spin;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+
+    // done: filled circle 18% + green check (opacity+scale pop-in)
+    Rectangle {
+        visible: root.status == 2;
+        x: 1px; y: 1px; width: 14px; height: 14px;
+        border-radius: 7px;
+        background: Theme.success.with-alpha(0.18);
+    }
+    check-wrap := Rectangle {
+        visible: root.status == 2;
+        // pop-in via width/height (Slint Rectangle has no animatable `scale`)
+        x: 0; y: 0;
+        width: root.status == 2 ? 16px : 9px;
+        height: root.status == 2 ? 16px : 9px;
+        opacity: root.reduced ? 1 : (root.status == 2 ? 1 : 0);
+        animate width { duration: 300ms; delay: 80ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate height { duration: 300ms; delay: 80ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        animate opacity { duration: 300ms; delay: 80ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        Path {
+            x: parent.width / 8; y: parent.height / 8;
+            width: parent.width * 0.75; height: parent.height * 0.75;
+            viewbox-width: 24; viewbox-height: 24;
+            commands: "M5 12l5 5l10 -10";
+            fill: transparent;
+            stroke: Theme.success;
+            stroke-width: 2px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+    }
+
+    // error: filled circle 18% + red "!"
+    Rectangle {
+        visible: root.status == 3;
+        x: 1px; y: 1px; width: 14px; height: 14px;
+        border-radius: 7px;
+        background: Theme.danger.with-alpha(0.18);
+    }
+    Path {
+        visible: root.status == 3;
+        x: 0; y: 0; width: 16px; height: 16px;
+        viewbox-width: 24; viewbox-height: 24;
+        commands: "M12 6l0 7 M12 17l0 0.5";
+        fill: transparent;
+        stroke: Theme.danger;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+    }
+}
+
+// small action pill button (white/12 -> white/20 on hover, 12px text).
+component ActionPill inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 24px;
+    width: txt.preferred-width + 20px;
+    border-radius: 12px;
+    background: ta.has-hover ? Theme.island-action-hover : Theme.island-action;
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.label;
+    txt := Text {
+        x: 10px;
+        text: root.label;
+        font-size: 12px;
+        font-weight: 500;
+        color: Theme.text-strong;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// one card row: icon + label + dimmed detail + trailing (bar / action).
+component IslandRow inherits Rectangle {
+    in property <IslandStep> step;
+    in property <bool> reduced: false;
+    in property <bool> show-action: false;
+    callback open-clicked();
+    height: 20px;
+    width: 100%;
+
+    HorizontalLayout {
+        spacing: 10px;
+        StatusIcon { status: root.step.status; progress: root.step.progress; reduced: root.reduced; }
+        left := HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: root.step.label;
+                font-size: 13px;
+                color: Theme.text-strong;
+                overflow: elide;
+            }
+            if root.step.detail != "" : Text {
+                text: "· " + root.step.detail;
+                font-size: 12px;
+                color: Theme.island-detail;
+                overflow: elide;
+            }
+        }
+        if root.show-action : ActionPill {
+            label: "Открыть AUVPN";
+            clicked => { root.open-clicked(); }
+        }
+        // element-level `else if` is not valid Slint — complementary conditions
+        if !root.show-action && root.step.status == 1 : Rectangle {
+            // determinate mini-bar (Slint cannot format float -> "N%" in .slint)
+            width: 46px;
+            height: 4px;
+            border-radius: 2px;
+            background: Theme.island-ring-track;
+            Rectangle {
+                width: 46px * Math.max(0, Math.min(1, root.step.progress));
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.accent;
+                animate width { duration: 220ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+            }
+        }
+    }
+}
+
+// collapsed pill: the last non-waiting step + percent / action trailing.
+component IslandPill inherits Rectangle {
+    in property <IslandStep> step;
+    in property <bool> finished: false;
+    in property <string> percent-text: "";
+    in property <bool> reduced: false;
+    in property <bool> expanded: false;
+    callback open-clicked();
+    // morph-shrink approximation: animate height (no `scale` on Rectangle in Slint)
+    height: root.expanded ? 36px : 40px;
+    animate height { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+    border-radius: 20px;
+    background: Theme.island-surface;
+    border-width: 1px;
+    border-color: Theme.island-ring;
+
+    h := HorizontalLayout {
+        spacing: 10px;
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
+        StatusIcon { status: root.step.status; progress: root.step.progress; reduced: root.reduced; }
+        left := HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: root.step.label;
+                font-size: 13px;
+                color: Theme.text-strong;
+                overflow: elide;
+            }
+            if root.step.detail != "" : Text {
+                text: "· " + root.step.detail;
+                font-size: 13px;
+                color: Theme.island-detail;
+                overflow: elide;
+            }
+        }
+        if root.finished : ActionPill {
+            label: "Открыть AUVPN";
+            clicked => { root.open-clicked(); }
+        }
+        if !root.finished && root.percent-text != "" : Text {
+            text: root.percent-text;
+            font-size: 12px;
+            color: Theme.island-detail;
+            vertical-alignment: center;
+        }
+    }
+    // hug content, never exceed the window margins
+    width: Math.min(348px, h.preferred-width);
+}
+
+export component IslandWindow inherits Window {
+    title: "AUVPN";
+    // FIXED pixel size (project rule) — never derived from content.
+    width: 380px;
+    height: 300px;
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+
+    in property <[IslandStep]> steps;
+    in property <int> current: -1;
+    in property <string> percent-text: "";
+    in property <bool> finished: false;
+    in property <bool> reduced: false;
+    // driven from Rust (island.rs) for the exit animation before hide()
+    in property <bool> exiting: false;
+    callback open-requested();
+    callback skip-requested();
+
+    property <bool> expanded: hover.has-hover;
+
+    // the pill step: `current` if valid, else the last step, else a blank.
+    property <IslandStep> blank: { label: "Подготовка", detail: "", status: 1, progress: -1 };
+    property <IslandStep> last: root.steps.length > 0 ? root.steps[root.steps.length - 1] : root.blank;
+    property <bool> cur-valid: root.current >= 0 && root.current < root.steps.length;
+    property <IslandStep> cur: root.cur-valid ? root.steps[root.current] : root.last;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        opacity: root.exiting ? 0 : 1;
+        animate opacity { duration: 220ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+
+        // peek layers: two stacked copies behind the pill (hidden when expanded)
+        peek := Rectangle {
+            visible: !root.expanded && !root.exiting;
+            x: 0; y: 0; width: 100%; height: 100%;
+            opacity: root.expanded ? 0 : 1;
+            animate opacity { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+
+            // Slint has no `for i < N` range loop — two explicit layers (i=0, i=1)
+            Rectangle {
+                width: pill.width * 0.94;
+                height: 40px * 0.94;
+                x: pill.x + (pill.width - self.width) / 2;
+                y: pill.y - 5px;
+                border-radius: 20px;
+                background: Theme.island-surface;
+                border-width: 1px;
+                border-color: Theme.island-ring;
+                opacity: 0.7;
+            }
+            Rectangle {
+                width: pill.width * 0.88;
+                height: 40px * 0.88;
+                x: pill.x + (pill.width - self.width) / 2;
+                y: pill.y - 10px;
+                border-radius: 20px;
+                background: Theme.island-surface;
+                border-width: 1px;
+                border-color: Theme.island-ring;
+                opacity: 0.4;
+            }
+        }
+
+        // collapsed pill
+        pill := IslandPill {
+            step: root.cur;
+            finished: root.finished;
+            percent-text: root.percent-text;
+            reduced: root.reduced;
+            expanded: root.expanded;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 20px;
+            opacity: root.expanded ? 0 : 1;
+            animate opacity { duration: 220ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+            animate y { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+            open-clicked => { root.open-requested(); }
+        }
+
+        // expanded card (one row per step)
+        card := Rectangle {
+            visible: root.expanded && root.steps.length > 0;
+            // morph-grow approximation: animate width (no `scale` on Rectangle in Slint)
+            width: root.expanded ? 320px : 294px;
+            animate width { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+            height: 28px + root.steps.length * 20px + Math.max(0, root.steps.length - 1) * 14px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 20px;
+            border-radius: 20px;
+            background: Theme.island-surface;
+            border-width: 1px;
+            border-color: Theme.island-ring;
+            opacity: root.expanded ? 1 : 0;
+            animate opacity { duration: 220ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+            animate y { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+
+            VerticalLayout {
+                spacing: 14px;
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                alignment: start;
+                for step[idx] in root.steps : IslandRow {
+                    step: step;
+                    reduced: root.reduced;
+                    show-action: root.finished && idx == root.steps.length - 1;
+                    open-clicked => { root.open-requested(); }
+                }
+            }
+        }
+
+        // hover / click region: the pill when collapsed, the card when expanded.
+        hover := TouchArea {
+            width: root.expanded ? card.width : pill.width;
+            height: root.expanded ? card.height : pill.height;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 20px;
+            mouse-cursor: root.expanded ? default : pointer;
+        }
+    }
+}

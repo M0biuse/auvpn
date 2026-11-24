@@ -75,4 +75,19 @@ export global Theme {
     out property <color> knob: #ffffff;         // switch knob (stays white on any track)
     out property <color> ink: #171717;          // dark ink (logo text, tooltip border)
     out property <color> logo-surface: #ffffff; // connected logo circle: always white, dark "AU" text on it
+
+    // ---- Status Island (ui/island.slint) ----
+    // Solid card/pill surface: the island must stay legible over any desktop,
+    // so it is opaque (unlike the translucent dock) and flows with light/dark.
+    out property <color> island-surface: dark ? #1a1a20 : #f4f4f6;
+    // 1px light hairline ring around the pill/card.
+    out property <color> island-ring: dark ? #ffffff22 : #00000022;
+    // dimmed " · detail" text (the reference's white/50, tokenised).
+    out property <color> island-detail: dark ? #ffffff80 : #00000073;
+    // action-pill background (white/12 on dark, black/12 on light).
+    out property <color> island-action: dark ? #ffffff1f : #0000001f;
+    // action-pill hover (white/20).
+    out property <color> island-action-hover: dark ? #ffffff33 : #00000033;
+    // running ring track (white/18).
+    out property <color> island-ring-track: dark ? #ffffff2e : #0000002e;
 }

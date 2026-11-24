@@ -1,24 +1,16 @@
-//! Wires the environment-profiler progress into the dock + servers popups and
-//! triggers the first-launch scan. Kept out of main.rs so the entry point
-//! stays under the 500-line limit (same pattern as servers_ui / settings_ui).
+//! Wires the environment-profiler progress into the dock + servers popups.
+//! The first-launch scan is spawned by `island::gate_first_scan`; this module
+//! only mirrors `profiler::snapshot()` into the two windows so the dock banner
+//! and the servers progress bar stay live during a manual rescan. Kept out of
+//! main.rs so the entry point stays under the 500-line limit.
 
-use crate::{panel, profiler, settings, MainWindow, ServerWindow};
+use crate::{profiler, MainWindow, ServerWindow};
 use slint::Weak;
 use std::time::Duration;
 
-/// Spawn the first-launch scan (only when the machine has never been scanned)
-/// and start a timer mirroring profiler progress into both windows. Returns
-/// the join handle (`None` when nothing ran) and the timer to keep alive.
-pub fn spawn_and_wire(
-    mw: &Weak<MainWindow>,
-    sw: &Weak<ServerWindow>,
-    tests: &panel::Tests,
-) -> (Option<std::thread::JoinHandle<()>>, slint::Timer) {
-    let handle = if settings::get().profile.last_scan.is_none() {
-        Some(profiler::spawn(tests))
-    } else {
-        None
-    };
+/// Start a timer mirroring profiler progress into the dock + servers popups.
+/// Runs regardless of whether a scan is active (idles when none is running).
+pub fn wire_timer(mw: &Weak<MainWindow>, sw: &Weak<ServerWindow>) -> slint::Timer {
     let timer = slint::Timer::default();
     let mw = mw.clone();
     let sw = sw.clone();
@@ -35,7 +27,7 @@ pub fn spawn_and_wire(
             p.set_profile_running(s.running);
         }
     });
-    (handle, timer)
+    timer
 }
 
 #[cfg(test)]

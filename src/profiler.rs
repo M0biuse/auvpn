@@ -7,6 +7,8 @@
 
 use crate::{config, panel, profile::{class, Class, Profile}};
 use crate::profiler_io::{self, Probe};
+use crate::profiler_steps::{self as steps};
+pub use crate::profiler_steps::{Step, StepStatus};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,6 +20,8 @@ pub struct State {
     pub done: usize,
     pub total: usize,
     pub text: String,
+    /// Status-Island step rows (fixed 6; empty until a scan starts).
+    pub steps: Vec<Step>,
 }
 
 fn state() -> &'static Mutex<State> {
@@ -206,6 +210,7 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
         s.done = 0;
         s.total = total;
         s.text = "Скан окружения: подготовка".into();
+        s.steps = steps::new_steps();
     }
     std::thread::spawn(move || {
         let start = Instant::now();
@@ -215,22 +220,46 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
             s.done += 1;
             s.text = format!("Скан окружения: {text} ({}/{})", s.done, s.total);
         };
+        // update one island step row (short lock, cancel-safe on bad index)
+        let step = |i: usize, status: StepStatus, detail: String, progress: Option<f32>| {
+            let mut s = state().lock().unwrap();
+            steps::set_step(&mut s.steps, i, status, &detail, progress);
+        };
         let cancelled = || snapshot().cancelled;
         let budget_left = || start.elapsed() < Duration::from_secs(60);
 
         // 1. IPv6 reachability.
         if !cancelled() && budget_left() {
+            step(0, StepStatus::Running, String::new(), None);
             scan.ipv6_available = profiler_io::ipv6_available();
+            step(0, StepStatus::Done, steps::ipv6_detail(scan.ipv6_available), None);
             bump("IPv6");
         }
         // 2. Clock skew via NTP.
         if !cancelled() && budget_left() {
+            step(1, StepStatus::Running, String::new(), None);
             scan.clock_skew_ms = profiler_io::clock_skew_ms();
+            step(1, StepStatus::Done, steps::clock_detail(scan.clock_skew_ms), None);
             bump("время (NTP)");
         }
         // 3. UDP/TCP reachability through an isolated probe core.
         let mut all_samples: Vec<i64> = Vec::new();
         if !cancelled() && budget_left() && !reps.is_empty() {
+            let udp_total = if reps.iter().any(|(c, _)| *c == Class::Udp) { 3 } else { 0 };
+            let tcp_total = reps.iter().filter(|(c, _)| *c != Class::Udp).count() * 3;
+            if udp_total > 0 {
+                step(2, StepStatus::Running, String::new(), Some(0.0));
+            } else {
+                step(2, StepStatus::Done, steps::class_detail(None), None);
+            }
+            if tcp_total > 0 {
+                step(3, StepStatus::Running, String::new(), Some(0.0));
+            } else {
+                step(3, StepStatus::Done, steps::class_detail(None), None);
+            }
+            let mut udp_done = 0usize;
+            let mut tcp_done = 0usize;
+            let frac = |d: usize, t: usize| (d as f32 / t as f32).min(1.0);
             match Probe::start(&outbounds, cancelled) {
                 Ok(probe) => {
                     for (c, tag) in &reps {
@@ -241,14 +270,28 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
                             }
                             samples.push(probe.delay(tag));
                             all_samples.extend(samples.last().copied());
+                            if *c == Class::Udp {
+                                udp_done += 1;
+                                step(2, StepStatus::Running, String::new(), Some(frac(udp_done, udp_total)));
+                            } else {
+                                tcp_done += 1;
+                                step(3, StepStatus::Running, String::new(), Some(frac(tcp_done, tcp_total)));
+                            }
                             bump("задержка");
                         }
                         let alive = majority_alive(&samples);
                         match c {
-                            Class::Udp => scan.udp = ClassResult { present: true, alive },
+                            Class::Udp => {
+                                scan.udp = ClassResult { present: true, alive };
+                                step(2, StepStatus::Done, steps::class_detail(alive), Some(1.0));
+                            }
                             Class::Tcp443 => scan.tcp443 = ClassResult { present: true, alive },
                             Class::TcpOther => scan.tcp_other = ClassResult { present: true, alive },
                         }
+                    }
+                    if tcp_total > 0 {
+                        let alive = steps::combine_tcp(scan.tcp443.alive, scan.tcp_other.alive);
+                        step(3, StepStatus::Done, steps::class_detail(alive), Some(1.0));
                     }
                     drop(probe);
                 }
@@ -262,6 +305,12 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
                         };
                         *slot = ClassResult { present: true, alive: None };
                     }
+                    if udp_total > 0 {
+                        step(2, StepStatus::Done, steps::class_detail(None), Some(1.0));
+                    }
+                    if tcp_total > 0 {
+                        step(3, StepStatus::Done, steps::class_detail(None), Some(1.0));
+                    }
                 }
             }
         }
@@ -270,26 +319,37 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
 
         // 5. DNS pollution note (best-effort).
         if !cancelled() && budget_left() {
+            step(4, StepStatus::Running, String::new(), None);
             scan.dns_note = profiler_io::dns_note();
+            step(4, StepStatus::Done, steps::dns_detail(scan.dns_note.as_deref()), None);
             bump("DNS");
         }
 
         // 6. Finalize + persist unless cancelled/interrupted.
-        let mut s = state().lock().unwrap();
-        s.running = false;
-        if s.cancelled {
+        if cancelled() {
+            let mut s = state().lock().unwrap();
+            s.running = false;
             s.text = "Скан окружения отменён; прежний профиль сохранён".into();
             return;
         }
-        drop(s);
+        step(5, StepStatus::Running, String::new(), None);
         let mut profile = derive_verdicts(&scan);
         profile.last_scan = Some(now_ms());
-        if let Err(e) = crate::settings::save_profile(profile) {
-            state().lock().unwrap().text = format!("Скан окружения: сохранение не удалось ({e})");
-            return;
+        let detail = steps::profile_detail(&profile.summary);
+        match crate::settings::save_profile(profile) {
+            Ok(()) => {
+                let mut s = state().lock().unwrap();
+                steps::set_step(&mut s.steps, 5, StepStatus::Done, &detail, None);
+                s.running = false;
+                s.text = "Скан окружения завершён".into();
+            }
+            Err(e) => {
+                let mut s = state().lock().unwrap();
+                steps::set_step(&mut s.steps, 5, StepStatus::Error, "не удалось сохранить", None);
+                s.running = false;
+                s.text = format!("Скан окружения: сохранение не удалось ({e})");
+            }
         }
-        let mut s = state().lock().unwrap();
-        s.text = "Скан окружения завершён".into();
     })
 }
 
