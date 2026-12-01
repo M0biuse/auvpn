@@ -100,13 +100,19 @@ foreach ($manifest in $manifests) {
     if ($LASTEXITCODE) { throw "cargo metadata failed: $manifest" }
     $packages += $meta.packages
 }
+# The app and the service share most of their dependencies: every crate is
+# listed and copied once, by name and version.
+$seen = @{}
 foreach ($package in $packages) {
+    $key = ($package.name + '-' + $package.version)
+    if ($seen.ContainsKey($key)) { continue }
+    $seen[$key] = $true
     $inventory += [pscustomobject]@{name=$package.name;version=$package.version;license=$package.license;source=$package.source}
     $dir = Split-Path -Parent $package.manifest_path
     $files = Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(LICENSE|LICENCE|COPYING|NOTICE)' }
     if ($files) {
-        $dest = Join-Path $Licenses ($package.name + '-' + $package.version)
-        New-Item -ItemType Directory -Path $dest | Out-Null
+        $dest = Join-Path $Licenses $key
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
         foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination $dest }
     }
 }
@@ -132,8 +138,12 @@ cargo test --manifest-path "$Root\installer\Cargo.toml" --release --locked --tar
 if ($LASTEXITCODE) { throw 'Installer tests failed' }
 $Installer = "$BuildRoot\installer\release\auvpn-installer.exe"
 # Integrity is checked by cargo test; never execute the installer during packaging.
-$Zip = "$Root\dist\AUVPN-0.1.0-win64-portable.zip"
-$Setup = "$Root\dist\AUVPN-0.1.0-win64-setup.exe"
+# The version comes from the manifest: the names of the artifacts always
+# match the build they carry.
+$Version = (Select-String -Path "$Root\Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+if (-not $Version) { throw 'Cannot read the version from Cargo.toml' }
+$Zip = "$Root\dist\AUVPN-$Version-win64-portable.zip"
+$Setup = "$Root\dist\AUVPN-$Version-win64-setup.exe"
 foreach ($path in $Zip,$Setup) { if (Test-Path -LiteralPath $path) { throw "Refusing overwrite: $path" } }
 [IO.File]::WriteAllText("$Stage\portable.flag", 'AUVPN portable data mode')
 [IO.Compression.ZipFile]::CreateFromDirectory($Stage, $Zip, [IO.Compression.CompressionLevel]::Optimal, $true)

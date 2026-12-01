@@ -77,7 +77,7 @@ export component InstallerWindow inherits Window {
         Text { text: root.status; color: Theme.text-secondary; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 12px;
-            Text { text: "0.1.0 · Без автоматического запуска"; color: Theme.text-muted; }
+            Text { text: "0.2.0 · Автозапуск по желанию"; color: Theme.text-muted; }
             Button { text: "Закрыть"; enabled: !root.busy; clicked => { root.close(); } }
             install-btn := Button {
                 text: root.installed ? "Запустить AUVPN" : (root.busy ? "Устанавливается…" : "Установить");

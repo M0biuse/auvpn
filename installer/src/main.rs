@@ -12,7 +12,7 @@ fn main() -> anyhow::Result<()> {
     }
     let ui = InstallerWindow::new()?;
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA unavailable"))?);
-    ui.set_destination(base.join("AUVPN-App-0.1.0").to_string_lossy().as_ref().into());
+    ui.set_destination(base.join("AUVPN-App-0.2.0").to_string_lossy().as_ref().into());
     match payload::entries(payload::PAYLOAD) {
         Ok(files) => {
             // User-facing documents only, in reading order. Internal packaging /
@@ -87,7 +87,7 @@ mod ui_snapshot {
         .expect("testing backend");
         use slint::ComponentHandle;
         let w = crate::InstallerWindow::new().unwrap();
-        w.set_destination("C:\\Users\\Test\\AppData\\Local\\AUVPN-App-0.1.0".into());
+        w.set_destination("C:\\Users\\Test\\AppData\\Local\\AUVPN-App-0.2.0".into());
         let docs = format!(
             "{}\n\n────────────────────────────\n\n{}",
             include_str!("../../legal/draft-terms.txt"),

@@ -1,6 +1,6 @@
 [package]
 name = "auvpn-antidpi-service"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "AUVPN Anti-DPI helper service — elevated, owns winws2.exe"
 license = "AGPL-3.0-only"

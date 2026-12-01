@@ -50,6 +50,13 @@ AUVPN — самостоятельный клиент поверх опенсо�
 - **Безопасность** — TLS-политика, защищённый локальный API со случайным Bearer-секретом,
   автозапуск по расписанию, тихий фон-режим.
 
+## Интерфейс
+
+| Док | Серверы |
+|---|---|
+| ![Док](assets/screenshots/dock.png) | ![Серверы](assets/screenshots/servers.png) |
+| ![Сценарии](assets/screenshots/scenarios.png) | ![Обход DPI](assets/screenshots/antidpi.png) |
+
 ## Быстрый старт
 
 Готовые сборки лежат в [Releases](https://github.com/M0biuse/auvpn/releases/latest):
