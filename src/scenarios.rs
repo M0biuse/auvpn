@@ -178,7 +178,7 @@ mod tests {
         for (tag, ping, speed) in entries {
             m.insert(
                 tag.to_string(),
-                TestEntry { testing: false, kind: 0, ping: *ping, speed: *speed },
+                TestEntry { testing: false, kind: 0, ping: *ping, speed: *speed, at: 0 },
             );
         }
         Arc::new(Mutex::new(m))

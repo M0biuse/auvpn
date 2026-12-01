@@ -65,6 +65,15 @@ pub fn servers() -> Vec<ParsedServer> {
     all
 }
 
+/// The servers of one list only. The window shows one list at a time, and
+/// the scan checks the list that is open.
+pub fn list_of(source: Source) -> Vec<ParsedServer> {
+    match source {
+        Source::Blacklist => blacklist(),
+        Source::Whitelist => whitelist(),
+    }
+}
+
 /// Every known server with the list it belongs to.
 pub fn all_servers() -> Vec<(ParsedServer, Source)> {
     let mut all: Vec<(ParsedServer, Source)> = blacklist()
@@ -155,8 +164,18 @@ pub fn retag(old: &[ParsedServer], new: &[ParsedServer], tag: &str) -> Option<St
 }
 
 /// The list currently in use (shown tab and automatic group).
+///
+/// The white lists are the curated and quick path: they are the default
+/// when the user has not chosen a list yet and they are not empty.
 pub fn source() -> Source {
     let raw = std::fs::read_to_string(super::data_dir().join("source.txt")).unwrap_or_default();
+    if raw.trim().is_empty() {
+        return if whitelist().is_empty() {
+            Source::Blacklist
+        } else {
+            Source::Whitelist
+        };
+    }
     Source::from_marker(&raw)
 }
 pub fn set_source(src: Source) {

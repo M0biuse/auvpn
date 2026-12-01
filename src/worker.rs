@@ -103,11 +103,7 @@ fn import_and_apply(
 ) -> anyhow::Result<String> {
     settings::validate(&settings::get())?;
     let (list, stats) = parse::parse_list_with_stats(&lists.blacklist);
-    let wl = lists
-        .whitelist
-        .as_deref()
-        .map(parse::parse_whitelist)
-        .unwrap_or_default();
+    let wl = parse::parse_whitelist(&lists.whitelist);
     let message = format!("Импорт: {} профилей из {}; белые списки: {}; пропущено: {} (неподдерживаемая схема/формат: {}; некорректные или неподдерживаемые параметры: {})",
         list.len(), stats.entries, wl.len(), stats.rejected, stats.unsupported_scheme, stats.rejected - stats.unsupported_scheme);
     anyhow::ensure!(!list.is_empty(), "Нет поддерживаемых записей; {message}; прежний список сохранён");
@@ -115,7 +111,7 @@ fn import_and_apply(
     let previous_wl = config::whitelist();
     config::set_servers(list);
     // a white list that could not be fetched keeps the previous one
-    if lists.whitelist.is_some() {
+    if !lists.whitelist.is_empty() {
         config::set_whitelist(wl);
     }
     let path = match config::write_config() {
@@ -210,18 +206,16 @@ fn apply_refreshed(
         });
         return;
     }
-    let wl = lists
-        .whitelist
-        .as_deref()
-        .map(parse::parse_whitelist)
-        .unwrap_or_default();
+    let wl = parse::parse_whitelist(&lists.whitelist);
     let old_bl = config::blacklist();
     let old_wl = config::whitelist();
     let old_all: Vec<parse::ParsedServer> =
         old_bl.iter().chain(old_wl.iter()).cloned().collect();
     let new_all: Vec<parse::ParsedServer> = bl.iter().chain(wl.iter()).cloned().collect();
     config::set_servers(bl);
-    config::set_whitelist(wl);
+    if !lists.whitelist.is_empty() {
+        config::set_whitelist(wl);
+    }
     // the manual results and the pin follow their server to the new tag
     panel::remap_tests(tests, &old_all, &new_all);
     if let Some(pin) = config::selection() {

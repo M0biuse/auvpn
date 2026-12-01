@@ -42,11 +42,15 @@ pub struct TestEntry {
     pub kind: u8, // 1 = ping, 2 = speed
     pub ping: i64, // -1 = no manual result yet
     pub speed: u64,
+    /// Unix time of the last measurement. A fresh result is reused by the
+    /// next scan instead of measuring the same server again.
+    #[serde(default)]
+    pub at: u64,
 }
 
 impl Default for TestEntry {
     fn default() -> Self {
-        Self { testing: false, kind: 0, ping: -1, speed: 0 }
+        Self { testing: false, kind: 0, ping: -1, speed: 0, at: 0 }
     }
 }
 
@@ -81,6 +85,9 @@ pub enum TestCmd {
     SpeedAll,
     PingOne(String),
     SpeedOne(String),
+    /// A named list: the white lists are checked right after the start,
+    /// they are the quick path.
+    PingList(crate::source::Source),
 }
 
 static TEST_GENERATION: AtomicUsize = AtomicUsize::new(0);
@@ -391,7 +398,7 @@ mod tests {
         {
             let mut st = state.lock().unwrap();
             for (server, ping) in original.iter().zip([300, 50, -1]) {
-                st.insert(server.tag.clone(), TestEntry { testing: true, kind: 1, ping, speed: 1234 });
+                st.insert(server.tag.clone(), TestEntry { testing: true, kind: 1, ping, speed: 1234, at: 0 });
             }
             save_tests(&st);
         }

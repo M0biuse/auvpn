@@ -1,5 +1,8 @@
 # AUVPN dev-launcher with Slint live-reload.
 #
+# The app refuses to start a debug build (src/build_info.rs): the launcher
+# therefore builds and runs the release profile.
+#
 #   .\dev.ps1            build (if needed) + run + watch .rs for auto-rebuild
 #   .\dev.ps1 -NoWatch   build + run, no Rust watcher (UI still live-reloads)
 #   .\dev.ps1 -BuildOnly just build with the live feature
@@ -18,7 +21,7 @@ $root = $PSScriptRoot
 # Resolve the cargo target dir: honor CARGO_TARGET_DIR if the user sets it,
 # otherwise the default ./target. No machine-specific paths are hardcoded.
 $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }
-$exe  = Join-Path $targetDir "debug\auvpn.exe"
+$exe  = Join-Path $targetDir "release\auvpn.exe"
 
 $env:SLINT_LIVE_PREVIEW = "1"
 $features = "live"
@@ -34,7 +37,7 @@ if ($Mcp) {
 function Build-Live {
     Push-Location $root
     try {
-        cargo build --features $features 2>&1 | Select-Object -Last 4
+        cargo build --release --features $features 2>&1 | Select-Object -Last 4
         if ($LASTEXITCODE -ne 0) { throw "build failed" }
     } finally { Pop-Location }
 }

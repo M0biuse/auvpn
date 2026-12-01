@@ -12,6 +12,7 @@
 use std::time::{Duration, Instant};
 
 use crate::fetch_net::Attempt;
+use crate::whitelist::Profile;
 
 /// Upstream file name and the cache file it is stored in.
 type File = (&'static str, &'static str);
@@ -19,13 +20,6 @@ type File = (&'static str, &'static str);
 const BLACKLIST_FILES: &[File] = &[
     ("BLACK_SS%2BAll_RUS.txt", "list.txt"),
     ("BLACK_VLESS_RUS.txt", "list-vless.txt"),
-];
-
-const WHITELIST_FILES: &[File] = &[
-    ("Vless-Reality-White-Lists-Rus-Mobile.txt", "wl-mobile.txt"),
-    ("WHITE-CIDR-RU-all.txt", "wl-cidr-all.txt"),
-    ("WHITE-CIDR-RU-checked.txt", "wl-cidr-checked.txt"),
-    ("WHITE-SNI-RU-all.txt", "wl-sni-all.txt"),
 ];
 
 /// The mirrors of the source repository.
@@ -59,9 +53,10 @@ const TUNNEL_TRIES: usize = 4;
 pub struct Lists {
     /// Black-list text (the main subscription). Empty when nothing is cached.
     pub blacklist: String,
-    /// White-list text. `None` = the white lists could not be reached and
-    /// there is no cache: keep the white list imported earlier.
-    pub whitelist: Option<String>,
+    /// The white-list profiles with their text. Empty when the profiles could
+    /// not be reached and there is no cache: the white list imported earlier
+    /// stays in place.
+    pub whitelist: Vec<(Profile, String)>,
 }
 
 fn cache_path(name: &str) -> std::path::PathBuf {
@@ -185,18 +180,17 @@ pub fn load_cached() -> Lists {
         .filter_map(|(_, cache)| cached(cache))
         .filter(|t| looks_like_subscription(t))
         .collect();
-    let whitelist: Vec<String> = WHITELIST_FILES
+    let whitelist: Vec<(Profile, String)> = crate::whitelist::PROFILES
         .iter()
-        .filter_map(|(_, cache)| cached(cache))
-        .filter(|t| looks_like_profile(t))
+        .filter_map(|profile| {
+            cached(profile.cache)
+                .filter(|t| looks_like_profile(t))
+                .map(|text| (*profile, text))
+        })
         .collect();
     Lists {
         blacklist: blacklist.join("\n"),
-        whitelist: if whitelist.is_empty() {
-            None
-        } else {
-            Some(whitelist.join("\n"))
-        },
+        whitelist,
     }
 }
 
@@ -213,6 +207,26 @@ const STARTUP_BUDGET: Duration = Duration::from_secs(60);
 /// Network budget for an explicit refresh.
 const MANUAL_BUDGET: Duration = Duration::from_secs(180);
 
+/// Fetch the white-list profiles. Every profile has its own file and its own
+/// cache; a profile that cannot be reached is skipped, one missing profile
+/// must not break the refresh of the others.
+fn fetch_profiles(
+    fresh: bool,
+    budget: Duration,
+    download: &mut impl FnMut(&Attempt) -> Option<String>,
+) -> Vec<(Profile, String)> {
+    let deadline = Instant::now() + budget;
+    let mut out = Vec::new();
+    for profile in crate::whitelist::PROFILES {
+        match fetch_file(profile.file, profile.cache, looks_like_profile, fresh, deadline, download) {
+            Ok(Some(text)) => out.push((*profile, text)),
+            Ok(None) => {}
+            Err(e) => eprintln!("White list {file}: {e}", file = profile.file),
+        }
+    }
+    out
+}
+
 fn fetch_lists(fresh: bool, budget: Duration) -> anyhow::Result<Lists> {
     let ua = user_agent(&crate::settings::get().subscription.user_agent);
     let reach = crate::fetch_net::Reach::new();
@@ -222,15 +236,10 @@ fn fetch_lists(fresh: bool, budget: Duration) -> anyhow::Result<Lists> {
     };
     let blacklist =
         fetch_family(BLACKLIST_FILES, looks_like_subscription, true, fresh, budget, &mut download)?;
-    let whitelist =
-        fetch_family(WHITELIST_FILES, looks_like_profile, false, fresh, budget, &mut download)?;
+    let whitelist = fetch_profiles(fresh, budget, &mut download);
     Ok(Lists {
         blacklist: blacklist.join("\n"),
-        whitelist: if whitelist.is_empty() {
-            None
-        } else {
-            Some(whitelist.join("\n"))
-        },
+        whitelist,
     })
 }
 
@@ -251,7 +260,7 @@ mod tests {
 
     const BL0: &str = BLACKLIST_FILES[0].0;
     const BL1: &str = BLACKLIST_FILES[1].0;
-    const WL0: &str = WHITELIST_FILES[0].0;
+    const WL0: &str = crate::whitelist::PROFILES[0].file;
 
     /// The name of the file an attempt asks for, if the attempt is about one.
     fn file_of(attempt: &Attempt) -> Option<&str> {
@@ -371,8 +380,9 @@ mod tests {
             Some(f) if f == WL0 => Some("# profile-title: x\n# Количество: 0\n".into()),
             _ => None,
         };
-        let got = fetch_family(WHITELIST_FILES, looks_like_profile, false, true, Duration::from_secs(30), &mut download).unwrap();
+        let got = fetch_profiles(true, Duration::from_secs(30), &mut download);
         assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, crate::whitelist::PROFILES[0]);
         // but the black list still fails hard when a file is missing
         let mut download = |attempt: &Attempt| match file_of(attempt) {
             Some(f) if f == BL0 => Some("hy2://pw@example.com:443".into()),

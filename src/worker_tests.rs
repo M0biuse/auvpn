@@ -23,7 +23,7 @@ fn selected_lists_save_and_load_isolated() {
 #[test]
 fn update_waits_for_apply_and_propagates_failure() {
     let text = "hy2://test@example.com:443#same\nhy2://test@example.com:443#same";
-    let lists = fetch::Lists { blacklist: text.into(), whitelist: None };
+    let lists = fetch::Lists { blacklist: text.into(), whitelist: Vec::new() };
     let mut applied = false;
     let result = import_and_apply(&lists, |path| {
         assert!(path.is_file());
@@ -41,15 +41,15 @@ fn update_waits_for_apply_and_propagates_failure() {
 fn white_list_is_imported_next_to_the_black_list() {
     let lists = fetch::Lists {
         blacklist: "hy2://test@example.com:443".into(),
-        whitelist: Some("vless://u@example.org:443?security=reality&pbk=k&sid=a#w".into()),
+        whitelist: vec![(crate::whitelist::PROFILES[0], "vless://u@example.org:443?security=reality&pbk=k&sid=a#w".into())],
     };
     let message = import_and_apply(&lists, |_| Ok(())).unwrap();
     assert!(message.contains("белые списки: 1"), "{message}");
     assert_eq!(config::blacklist().len(), 1);
     assert_eq!(config::whitelist().len(), 1);
-    assert_eq!(config::whitelist()[0].tag, "wl-vless-000");
+    assert_eq!(config::whitelist()[0].tag, "wl-mob-vless-000");
     // a missing white list keeps the previous one
-    let only_black = fetch::Lists { blacklist: "hy2://test@example.com:443".into(), whitelist: None };
+    let only_black = fetch::Lists { blacklist: "hy2://test@example.com:443".into(), whitelist: Vec::new() };
     import_and_apply(&only_black, |_| Ok(())).unwrap();
     assert_eq!(config::whitelist().len(), 1);
 }
@@ -57,14 +57,14 @@ fn white_list_is_imported_next_to_the_black_list() {
 #[test]
 fn rejected_import_and_save_failure_do_not_apply() {
     config::set_servers(parse::parse_list("hy2://test@example.com:443"));
-    let lists = fetch::Lists { blacklist: "unknown://hidden".into(), whitelist: None };
+    let lists = fetch::Lists { blacklist: "unknown://hidden".into(), whitelist: Vec::new() };
     let result = import_and_apply(&lists, |_| panic!("must not apply"));
     let message = result.unwrap_err().to_string();
     assert!(message.contains("пропущено: 1"));
     assert!(!message.contains("hidden"));
     assert_eq!(config::servers().len(), 1);
     std::fs::create_dir_all(config::data_dir().join("config.json")).unwrap();
-    let lists = fetch::Lists { blacklist: "hy2://test@example.org:443".into(), whitelist: None };
+    let lists = fetch::Lists { blacklist: "hy2://test@example.org:443".into(), whitelist: Vec::new() };
     let result = import_and_apply(&lists, |_| panic!("must not apply"));
     assert!(result.is_err());
     assert_eq!(config::servers()[0].outbound["server"], "example.com");

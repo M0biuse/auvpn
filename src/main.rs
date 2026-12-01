@@ -8,6 +8,7 @@ mod antidpi_pipe;
 mod antidpi_probe;
 mod antidpi_strategies;
 mod antidpi_ui;
+mod build_info;
 mod config;
 mod control;
 mod core;
@@ -31,15 +32,18 @@ mod profiler_io;
 mod profiler_quick;
 mod profiler_steps;
 mod scenarios;
+mod scan;
 mod settings;
 mod settings_ui;
 mod servers_ui;
 mod source;
 mod status;
 mod tester;
+mod tester_speed;
 mod theme;
 mod win;
 mod win_island;
+mod whitelist;
 mod worker;
 #[cfg(test)]
 mod snapshots;
@@ -49,6 +53,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
+    // The product is the release build: a debug binary must not start.
+    build_info::refuse_debug_build();
     // Recovery CLI runs before any window exists and exits afterwards.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(action) = guard_cli::parse(&args).map_err(|e| anyhow::anyhow!(e))? {
@@ -81,6 +87,16 @@ fn main() -> anyhow::Result<()> {
     let (tx_test, rx_test) = mpsc::channel::<panel::TestCmd>();
     tester::spawn_tester(rx_test, tests.clone(), prog.clone(), test_stop.clone());
     panel::spawn_poll(tx, panel_open.clone(), tests.clone(), prog.clone());
+    // The white lists are the quick path: a few hundred curated servers
+    // instead of the whole subscription. They are checked in the background
+    // right after the start, so the window shows working servers at once.
+    if !config::whitelist().is_empty() {
+        let start_tx = tx_test.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = start_tx.send(panel::TestCmd::PingList(crate::source::Source::Whitelist));
+        });
+    }
 
     // status popup: logs / connections / graph
     let status_win = StatusWindow::new()?;

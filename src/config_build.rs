@@ -271,3 +271,27 @@ pub fn build_probe_config_multi(outbounds: &[Value], proxy_port: u16, api_port: 
         "route": { "final": outbounds[0]["tag"] }
     })
 }
+
+/// One probe core that holds a whole chunk of the list behind a selector.
+/// The bench switches the selector through the Clash API and measures every
+/// server through the same core: a list of thousands of servers needs a few
+/// processes instead of one process per server.
+pub fn build_probe_config_bench(outbounds: &[Value], proxy_port: u16, api_port: u16) -> Value {
+    let tags: Vec<String> = outbounds
+        .iter()
+        .map(|o| o["tag"].as_str().unwrap_or("").to_string())
+        .collect();
+    let mut obs: Vec<Value> = outbounds.iter().map(crate::security::probe_outbound).collect();
+    obs.push(json!({ "type": "selector", "tag": "bench", "outbounds": tags }));
+    json!({
+        "log": { "level": "error" },
+        "experimental": {
+            "clash_api": crate::security::api_config(api_port)
+        },
+        "inbounds": [
+            { "type": "mixed", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": proxy_port }
+        ],
+        "outbounds": obs,
+        "route": { "final": "bench" }
+    })
+}

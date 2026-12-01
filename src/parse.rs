@@ -39,6 +39,11 @@ pub fn parse_list(text: &str) -> Vec<ParsedServer> {
 /// list (empty for the black list, `wl-` for the white lists) so both lists
 /// can live in one config without colliding.
 pub fn parse_list_for(text: &str, source: Source) -> (Vec<ParsedServer>, ParseStats) {
+    parse_prefixed(text, source.tag_prefix())
+}
+
+/// Parse a list with an explicit tag prefix.
+fn parse_prefixed(text: &str, prefix: &str) -> (Vec<ParsedServer>, ParseStats) {
     let mut stats = ParseStats::default();
     let mut out: Vec<ParsedServer> = Vec::new();
     for line in text.lines() {
@@ -58,7 +63,7 @@ pub fn parse_list_for(text: &str, source: Source) -> (Vec<ParsedServer>, ParseSt
         let ob = &s.outbound;
         s.tag = format!(
             "{}{}-{:03}",
-            source.tag_prefix(),
+            prefix,
             ob["type"].as_str().unwrap_or("srv"),
             out.len()
         );
@@ -68,23 +73,34 @@ pub fn parse_list_for(text: &str, source: Source) -> (Vec<ParsedServer>, ParseSt
     (out, stats)
 }
 
-/// Parse the white lists. The upstream profiles overlap (the "mobile" list is
-/// a subset of the "full" one), so an entry that repeats the same endpoint
-/// and credentials collapses into a single row. Entries that differ only in
-/// the uTLS fingerprint stay separate: they are genuinely different outbounds.
-pub fn parse_whitelist(text: &str) -> Vec<ParsedServer> {
+/// Parse the white lists.
+///
+/// The upstream publishes the same server under several profiles (the mobile
+/// list is a subset of the full one), so an entry that repeats the same
+/// endpoint and credentials collapses into a single row. The tag of a server
+/// carries the profile, so the four profiles never collide in one config, and
+/// the caption of the row shows the profile the server comes from.
+pub fn parse_whitelist(profiles: &[(crate::whitelist::Profile, String)]) -> Vec<ParsedServer> {
     let mut seen: HashSet<String> = HashSet::new();
-    let mut lines: Vec<&str> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+    let mut out: Vec<ParsedServer> = Vec::new();
+    for (profile, text) in profiles {
+        let mut lines: Vec<&str> = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if seen.insert(link_identity(line)) {
+                lines.push(line);
+            }
         }
-        if seen.insert(link_identity(line)) {
-            lines.push(line);
+        let (list, _) = parse_prefixed(&lines.join("\n"), &profile.tag_prefix());
+        for mut server in list {
+            server.name = crate::whitelist::clean_name(&server.name, profile);
+            out.push(server);
         }
     }
-    parse_list_for(&lines.join("\n"), Source::Whitelist).0
+    out
 }
 
 /// Identity of a share link: everything except the display name.
@@ -359,17 +375,41 @@ mod tests {
         let same = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&fp=chrome#b";
         let other_fp = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&fp=firefox#c";
         let text = format!("{one}\n{same}\n{other_fp}\n# comment\n");
-        let list = parse_whitelist(&text);
+        let profile = crate::whitelist::PROFILES[0];
+        let list = parse_whitelist(&[(profile, text)]);
         assert_eq!(list.len(), 2, "identical endpoints must collapse");
-        assert_eq!(list[0].tag, "wl-vless-000");
-        assert_eq!(list[1].tag, "wl-vless-001");
+        assert_eq!(list[0].tag, "wl-mob-vless-000");
+        assert_eq!(list[1].tag, "wl-mob-vless-001");
         assert_eq!(list[0].outbound["tls"]["utls"]["fingerprint"], "chrome");
         assert_eq!(list[1].outbound["tls"]["utls"]["fingerprint"], "firefox");
     }
 
     #[test]
+    fn the_profiles_of_the_white_lists_never_collide() {
+        let profiles: Vec<(crate::whitelist::Profile, String)> = crate::whitelist::PROFILES
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                (
+                    *p,
+                    format!("vless://u{i}@example.com:443?security=reality&pbk=k&sid=a#n\n"),
+                )
+            })
+            .collect();
+        let list = parse_whitelist(&profiles);
+        assert_eq!(list.len(), crate::whitelist::PROFILES.len());
+        let mut tags: Vec<&str> = list.iter().map(|s| s.tag.as_str()).collect();
+        tags.sort_unstable();
+        tags.dedup();
+        assert_eq!(tags.len(), list.len(), "two servers share a tag");
+        // the row carries the profile of the server
+        assert!(list[0].name.starts_with(crate::whitelist::PROFILES[0].label));
+    }
+
+    #[test]
     fn white_list_keeps_blank_and_comment_lines_out() {
-        assert!(parse_whitelist("").is_empty());
-        assert!(parse_whitelist("# profile-title: x\n# Количество: 0\n").is_empty());
+        let profile = crate::whitelist::PROFILES[0];
+        assert!(parse_whitelist(&[]).is_empty());
+        assert!(parse_whitelist(&[(profile, "# profile-title: x\n# Количество: 0\n".into())]).is_empty());
     }
 }

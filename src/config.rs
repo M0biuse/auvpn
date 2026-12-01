@@ -10,13 +10,20 @@ use serde_json::json;
 #[path = "config_store.rs"]
 mod store;
 pub use store::{
-    all_servers, auto_group, blacklist, reorder_by_ping, retag, selection, servers,
+    all_servers, auto_group, blacklist, list_of, reorder_by_ping, retag, selection, servers,
     set_selection, set_servers, set_source, set_whitelist, source, source_of, whitelist,
 };
 
 pub fn data_dir() -> std::path::PathBuf {
     #[cfg(test)]
     {
+        // A live test may point at the data directory of the machine: the
+        // isolated directory of the tests holds no list to scan.
+        if let Ok(dir) = std::env::var("AUVPN_DATA_DIR") {
+            let path = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            return path;
+        }
         thread_local! { static DIR: std::path::PathBuf = std::env::temp_dir().join(format!("auvpn-isolated-{}-{:?}", std::process::id(), std::thread::current().id())); }
         return DIR.with(|p| { std::fs::create_dir_all(p).unwrap(); p.clone() });
     }
@@ -43,11 +50,7 @@ pub fn data_dir() -> std::path::PathBuf {
 pub fn init() {
     let lists = crate::fetch::load_cached();
     let cached = parse::parse_list(&lists.blacklist);
-    let wl = lists
-        .whitelist
-        .as_deref()
-        .map(parse::parse_whitelist)
-        .unwrap_or_default();
+    let wl = parse::parse_whitelist(&lists.whitelist);
     if cached.is_empty() {
         set_servers(builtin());
     } else {
@@ -96,7 +99,10 @@ fn builtin() -> Vec<ParsedServer> {
 
 #[path = "config_build.rs"]
 mod build;
-pub use build::{build_config, build_config_with, build_probe_config, build_probe_config_multi};
+pub use build::{
+    build_config, build_config_with, build_probe_config, build_probe_config_bench,
+    build_probe_config_multi,
+};
 
 
 pub fn write_config() -> anyhow::Result<std::path::PathBuf> {
@@ -351,11 +357,7 @@ mod tests {
     #[ignore]
     fn live_white_list_import() {
         let lists = crate::fetch::fetch_list().unwrap();
-        let wl = lists
-            .whitelist
-            .as_deref()
-            .map(parse::parse_whitelist)
-            .unwrap_or_default();
+        let wl = parse::parse_whitelist(&lists.whitelist);
         println!("white list: {} servers", wl.len());
         assert!(!wl.is_empty(), "the white list must not be empty");
         assert!(wl.iter().all(|s| s.tag.starts_with("wl-")));
