@@ -1,0 +1,31 @@
+[package]
+name = "auvpn-antidpi-service"
+version = "0.1.0"
+edition = "2021"
+description = "AUVPN Anti-DPI helper service — elevated, owns winws2.exe"
+license = "AGPL-3.0-only"
+
+[dependencies]
+anyhow = "1"
+auvpn-antidpi = { path = "../crates/auvpn-antidpi" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+windows-service = "0.8"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+lto = true
+strip = true

@@ -269,6 +269,7 @@ pub fn wire_timer(
 ) -> slint::Timer {
     let weak = win.as_weak();
     let timer = slint::Timer::default();
+    let mut tick = 0u32;
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
         let mut last = None;
         while let Ok(s) = rx.try_recv() {
@@ -302,6 +303,17 @@ pub fn wire_timer(
                 p.set_down_now(crate::panel::fmt_speed(s.down_now).into());
                 p.set_scale_label(format!("{}/s", crate::panel::fmt_bytes(s.scale_max)).into());
                 p.set_connected(s.connected);
+            }
+        }
+        // the anti-DPI card: refreshed once per second, not on every tick
+        tick += 1;
+        if tick % 4 == 0 {
+            if let Some(p) = weak.upgrade() {
+                let st = crate::antidpi::status(crate::settings::get().antidpi.enabled);
+                p.set_antidpi_phase(st.headline.into());
+                p.set_antidpi_detail(st.detail.into());
+                p.set_antidpi_message(st.message.into());
+                p.set_antidpi_state(st.phase.indicator());
             }
         }
     });

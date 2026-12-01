@@ -1,10 +1,11 @@
-//! Status-Island gate for the first-launch environment scan.
+//! Status-Island gate for the launch-time environment scan.
 //!
-//! When the machine has never been scanned, `main` calls [`gate_first_scan`]
-//! instead of showing the dock. It spawns the profiler, shows a frameless
-//! always-on-top `IslandWindow` near the bottom of the work area, mirrors the
-//! profiler's step model into it, and only once the scan finishes (or the
-//! 90s safety timeout fires, or the user opens/skips) does it reveal the dock.
+//! On every launch `main` calls [`gate_startup_scan`] instead of showing the
+//! dock. It spawns the profiler (full scan without a cached profile, quick
+//! re-validation with one), shows a frameless always-on-top `IslandWindow`
+//! near the bottom of the work area, mirrors the profiler's step model into
+//! it, and only once the scan finishes (or the 90s safety timeout fires, or
+//! the user opens/skips) does it reveal the dock.
 //!
 //! The pure helpers (`overall_percent`, `pill_current`, `decide`, `build_steps`)
 //! are extracted for unit tests; the window/timer plumbing lives here so
@@ -99,34 +100,37 @@ fn hwnd_of(w: &slint::Window) -> Option<win::Hwnd> {
     }
 }
 
-/// Center the island horizontally and anchor it 24px above the work-area
-/// bottom (where the dock sits). Uses the island's own monitor when its HWND
-/// exists, else the dock's cached monitor.
+/// Center the island horizontally and anchor it to the TOP of the work area
+/// (a "челка" / notch). The island's content grows DOWNWARD from that edge.
+/// Uses the island's own monitor when its HWND exists, else the dock's
+/// cached monitor.
 pub fn place_island(win: &IslandWindow) {
     let w = win.window();
     let scale = w.scale_factor();
     let ww = (380.0 * scale) as i32;
-    let wh = (300.0 * scale) as i32;
     let rects = hwnd_of(w)
         .and_then(win::monitor_rects)
         .or_else(|| win::monitor_rects(win::HWND.load(Ordering::Relaxed)));
     if let Some(r) = rects {
         let work = r.work;
         let x = work.left + (work.right - work.left - ww) / 2;
-        let y = work.bottom - wh - (24.0 * scale) as i32;
+        // flush with the top edge of the work area
+        let y = work.top;
         w.set_position(slint::PhysicalPosition::new(x, y));
     }
 }
 
 /// Take over startup: spawn the scan, show the island, reveal the dock later.
+/// `quick` selects the cached-profile re-validation instead of a full scan.
 /// Returns the profiler join handle so `main` can still wait for it on exit.
-pub fn gate_first_scan(
+pub fn gate_startup_scan(
     ui: &MainWindow,
     _weak: &Weak<MainWindow>,
     tests: &panel::Tests,
     follow: impl Fn() + Clone + 'static,
+    quick: bool,
 ) -> std::thread::JoinHandle<()> {
-    let handle = profiler::spawn(tests);
+    let handle = profiler::spawn(tests, quick);
 
     let island = IslandWindow::new().expect("island window");
     // paint the chosen theme/accent into the island's Theme global
@@ -137,13 +141,49 @@ pub fn gate_first_scan(
     g.set_dark(dark);
     g.set_accent(accent);
     island.set_reduced(system_animations_disabled());
+    // one line about the anti-DPI module: it is part of what the app sets up
+    island.set_antidpi_line(crate::antidpi::summary_line(s.antidpi.enabled).into());
 
     let _ = island.show();
-    place_island(&island);
-    if let Some(h) = hwnd_of(island.window()) {
-        crate::win_island::install_island(h);
+    // The window handle does not exist yet right after show(); poll for it
+    // before placing the island and installing the Win32 subclass, otherwise
+    // the island stays at the default position and never gets its region.
+    {
+        let iw = island.as_weak();
+        let placed = Rc::new(Cell::new(false));
+        let try_place = {
+            let iw = iw.clone();
+            let placed = placed.clone();
+            move || {
+                let Some(isl) = iw.upgrade() else { return; };
+                let Some(h) = hwnd_of(isl.window()) else { return; };
+                place_island(&isl);
+                crate::win_island::install_island(h);
+                placed.set(true);
+            }
+        };
+        // The window region must follow the hover state: collapsed it is the
+        // pill band, expanded the taller card band (the island grows down).
+        island.on_expanded_changed(|expanded| {
+            crate::win_island::set_expanded(expanded);
+        });
+        // keep the timer alive for the process lifetime
+        let place_timer = Rc::new(std::cell::RefCell::new(slint::Timer::default()));
+        let place_timer2 = place_timer.clone();
+        let place_timer3 = place_timer.clone();
+        place_timer2.borrow_mut().start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(50),
+            move || {
+                if placed.get() {
+                    place_timer3.borrow_mut().stop();
+                    return;
+                }
+                try_place();
+            },
+        );
+        Box::leak(Box::new(place_timer));
     }
-
     // slint::Timer is not Clone in 1.19 — share it through Rc<RefCell<_>>
     let poll = Rc::new(std::cell::RefCell::new(slint::Timer::default()));
     let start = Instant::now();

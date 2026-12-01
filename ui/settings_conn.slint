@@ -21,17 +21,23 @@ component ModeCard inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 12px;
-        Rectangle {
-            width: 16px;
-            height: 16px;
+        // The radio circle must sit vertically centred against the title
+        // block. A fixed-size child of a HorizontalLayout is pinned to the
+        // top edge, so it is wrapped in a centring VerticalLayout.
+        VerticalLayout {
+            alignment: center;
             Rectangle {
-                width: 16px; height: 16px; border-radius: 8px;
-                border-width: 1.5px;
-                border-color: root.selected ? Theme.accent : Theme.text-faint;
+                width: 16px;
+                height: 16px;
                 Rectangle {
-                    width: 8px; height: 8px; border-radius: 4px;
-                    x: 4px; y: 4px;
-                    background: root.selected ? Theme.accent : transparent;
+                    width: 16px; height: 16px; border-radius: 8px;
+                    border-width: 1.5px;
+                    border-color: root.selected ? Theme.accent : Theme.text-faint;
+                    Rectangle {
+                        width: 8px; height: 8px; border-radius: 4px;
+                        x: 4px; y: 4px;
+                        background: root.selected ? Theme.accent : transparent;
+                    }
                 }
             }
         }
@@ -81,9 +87,9 @@ component AdminWarning inherits Rectangle {
             overflow: elide;
         }
         TestBtn {
-            width: 200px;
-            y: (parent.height - self.height) / 2;
+            width: 220px;
             label: "Перезапустить от администратора";
+            cross-axis-self-alignment: center;
             clicked => { root.restart(); }
         }
     }
@@ -193,9 +199,9 @@ export component TunSection inherits VerticalLayout {
             }
             TestBtn {
                 width: 150px;
-                y: (parent.height - self.height) / 2;
                 label: "Включить режим TUN";
                 highlighted: true;
+                cross-axis-self-alignment: center;
                 clicked => { root.conn-mode = 2; }
             }
         }

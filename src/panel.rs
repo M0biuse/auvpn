@@ -29,6 +29,8 @@ pub struct RowData {
     pub active: bool,
     pub testing_ping: bool,
     pub testing_speed: bool,
+    /// Which list the server belongs to: 0 = VPN (BL), 1 = Белые списки (WL).
+    pub source: u8,
 }
 
 /// Per-server manual test results, shared between the tester thread and poller.
@@ -96,6 +98,24 @@ pub fn reset_tests(tests: &Tests) {
     let mut state = tests.lock().unwrap();
     TEST_GENERATION.fetch_add(1, Ordering::SeqCst);
     state.clear();
+    save_tests(&state);
+}
+
+/// Move the manual test results onto a refreshed list. The tags are
+/// index-based, so a re-sorted list would otherwise attach a ping to a
+/// different server: every result follows its own endpoint.
+pub fn remap_tests(tests: &Tests, old: &[crate::parse::ParsedServer], new: &[crate::parse::ParsedServer]) {
+    let mut state = tests.lock().unwrap();
+    let mut moved: HashMap<String, TestEntry> = HashMap::new();
+    for (tag, entry) in state.iter() {
+        if let Some(new_tag) = crate::config::retag(old, new, tag) {
+            moved.insert(new_tag, entry.clone());
+        }
+    }
+    *state = moved;
+    let results: HashMap<String, i64> =
+        state.iter().map(|(tag, e)| (tag.clone(), e.ping)).collect();
+    crate::config::reorder_by_ping(&results);
     save_tests(&state);
 }
 
@@ -171,8 +191,8 @@ pub fn spawn_poll(
                 prog.done.load(Ordering::Relaxed),
                 prog.total.load(Ordering::Relaxed),
             );
-            let servers = config::servers();
-            let known: Vec<&str> = servers.iter().map(|s| s.tag.as_str()).collect();
+            let servers = config::all_servers();
+            let known: Vec<&str> = servers.iter().map(|(s, _)| s.tag.as_str()).collect();
 
             let conns = get_json("/connections");
             let proxies = get_json("/proxies");
@@ -183,7 +203,7 @@ pub fn spawn_poll(
                     let st = tests.lock().unwrap();
                     let rows = servers
                         .iter()
-                        .map(|s| {
+                        .map(|(s, src)| {
                             let e = st.get(&s.tag).cloned().unwrap_or_default();
                             RowData {
                                 tag: s.tag.clone(),
@@ -196,6 +216,7 @@ pub fn spawn_poll(
                                 active: false,
                                 testing_ping: e.testing && e.kind == 1,
                                 testing_speed: e.testing && e.kind == 2,
+                                source: src.id(),
                             }
                         })
                         .collect();
@@ -247,11 +268,13 @@ pub fn spawn_poll(
             }
             prev.retain(|id, _| live_ids.contains(id));
 
-            // effective active server: manual pin wins, otherwise urltest's choice
+            // effective active server: manual pin wins, otherwise urltest's
+            // choice of the list that is currently in use
             let pinned = proxies["proxies"]["select"]["now"].as_str().unwrap_or("auto");
-            let auto_mode = pinned == "auto";
+            let auto_mode = pinned == "auto" || pinned == "wl-auto";
             let active = if auto_mode {
-                proxies["proxies"]["auto"]["now"].as_str().unwrap_or("")
+                let group = if pinned == "wl-auto" { "wl-auto" } else { "auto" };
+                proxies["proxies"][group]["now"].as_str().unwrap_or("")
             } else {
                 pinned
             };
@@ -290,9 +313,9 @@ pub fn spawn_poll(
 
             let probe_map = pings.lock().unwrap();
             let st = tests.lock().unwrap();
-            let rows = servers
+            let rows: Vec<RowData> = servers
                 .iter()
-                .map(|s| {
+                .map(|(s, src)| {
                     let e = st.get(&s.tag).cloned().unwrap_or_default();
                     let hist = proxies["proxies"][&s.tag]["history"]
                         .as_array()
@@ -317,6 +340,7 @@ pub fn spawn_poll(
                         active: s.tag == active,
                         testing_ping: e.testing && e.kind == 1,
                         testing_speed: e.testing && e.kind == 2,
+                        source: src.id(),
                     }
                 })
                 .collect();

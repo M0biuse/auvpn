@@ -27,7 +27,7 @@ pub fn entries(mut input: &[u8]) -> Result<Vec<Entry<'_>>> {
         result.push(Entry { name, bytes });
         input = &input[size..];
     }
-    for required in ["auvpn.exe", "sing-box.exe", "guard_service.exe", "libcronet.dll", "LICENSE", "NOTICE"] {
+    for required in ["auvpn.exe", "sing-box.exe", "libcronet.dll", "LICENSE", "NOTICE"] {
         ensure!(names.contains(&required.to_ascii_lowercase()), "Missing {required}");
     }
     ensure!(result.iter().any(|e| e.name.starts_with("legal/")), "Missing legal documents");

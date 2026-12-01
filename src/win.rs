@@ -240,6 +240,18 @@ fn apply_region(hwnd: Hwnd, mode: i32, scale: f32) {
     }
     let s = scale.max(0.5);
     let (l, t, r, b) = region_rect(mode, HOVER.load(Ordering::Relaxed));
+    set_region(hwnd, l, t, r, b, s);
+}
+
+/// Cut the window down to a logical-pixel rectangle. Everything outside the
+/// region is removed from the window, so clicks there fall straight through
+/// to whatever is beneath — across processes. Shared by the dock and the
+/// Status Island (which tracks its own expanded state).
+pub fn set_region(hwnd: Hwnd, l: i32, t: i32, r: i32, b: i32, scale: f32) {
+    if hwnd == 0 {
+        return;
+    }
+    let s = scale.max(0.5);
     unsafe {
         let rgn = CreateRectRgn(
             (l as f32 * s) as i32,

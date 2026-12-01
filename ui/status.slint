@@ -33,7 +33,7 @@ component TabBtn inherits Rectangle {
         Path {
             width: 15px;
             height: 15px;
-            y: (parent.height - self.height) / 2;
+            cross-axis-self-alignment: center;
             viewbox-width: 24;
             viewbox-height: 24;
             commands: root.commands;
@@ -65,7 +65,7 @@ export component StatusWindow inherits Window {
     always-on-top: true;
     background: transparent;
 
-    property <int> tab: 1; // 0 = logs, 1 = connections, 2 = graph
+    in-out property <int> tab: 1; // 0 = logs, 1 = connections, 2 = graph
     in property <[StatusLog]> logs;
     in property <[StatusConn]> conns;
     in property <string> up-path: "";
@@ -75,6 +75,11 @@ export component StatusWindow inherits Window {
     in property <string> down-now: "—";
     in property <string> scale-label: "";
     in property <bool> connected: false;
+    // anti-DPI module card
+    in property <string> antidpi-phase: "";
+    in property <string> antidpi-detail: "";
+    in property <string> antidpi-message: "";
+    in property <int> antidpi-state: 1;
 
     Rectangle {
         width: 100%;
@@ -109,10 +114,16 @@ export component StatusWindow inherits Window {
                     commands: "M4 19l16 0 M4 15l4 -6l4 2l4 -5l4 4";
                     clicked => { root.tab = 2; }
                 }
+                TabBtn {
+                    label: "Обход DPI";
+                    active: root.tab == 3;
+                    commands: "M12 22s8 -4 8 -10v-7l-8 -3l-8 3v7c0 6 8 10 8 10z M9 12l2 2l4 -4";
+                    clicked => { root.tab = 3; }
+                }
                 Rectangle { horizontal-stretch: 1; }
                 Rectangle {
                     width: 8px; height: 8px; border-radius: 4px;
-                    y: (parent.height - self.height) / 2;
+                    cross-axis-self-alignment: center;
                     background: root.connected ? Theme.accent : Theme.bg-neutral;
                 }
                 Text {
@@ -258,6 +269,60 @@ export component StatusWindow inherits Window {
                     color: Theme.text-faint;
                     horizontal-alignment: center;
                     vertical-alignment: center;
+                }
+            }
+
+            // tab 3: anti-DPI module card
+            if root.tab == 3 : VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    // the card grows with the wrapped message instead of
+                    // letting a long service error spill over the caption
+                    min-height: 86px;
+                    clip: true;
+                    border-radius: 10px;
+                    background: Theme.fill-subtle;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                width: 10px; height: 10px; border-radius: 5px;
+                                cross-axis-self-alignment: center;
+                                background: root.antidpi-state == 3 ? Theme.success
+                                    : (root.antidpi-state == 2 ? Theme.warning
+                                        : (root.antidpi-state == 4 ? Theme.danger : Theme.bg-neutral));
+                            }
+                            Text {
+                                text: root.antidpi-phase;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text-strong;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: root.antidpi-detail;
+                            font-size: 12px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if root.antidpi-message != "" : Text {
+                            text: root.antidpi-message;
+                            font-size: 11px;
+                            color: Theme.danger;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                Text {
+                    text: "Стратегия подбирается один раз и применяется автоматически. Смена — только по кнопке «Пересканировать» в настройках.";
+                    font-size: 11px;
+                    color: Theme.text-faint;
+                    wrap: word-wrap;
                 }
             }
         }

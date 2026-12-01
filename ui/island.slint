@@ -1,8 +1,11 @@
 // AUVPN — Status Island: the startup environment-scan gate.
 //
-// A bottom-anchored pill (collapsed) that morphs into a 320px card on hover,
-// with up to two stacked "peek" layers behind the pill. Reproduced from the
-// kokonutui Status Island reference, adapted to Slint + the Theme tokens:
+// A top-anchored pill ("челка" at the screen's top edge) that morphs into a
+// 320px card on hover, with up to two stacked "peek" layers behind the pill.
+// The card GROWS DOWNWARD from the top edge (it is anchored at the top, so
+// expanding pushes content down — the opposite of a bottom-anchored sheet).
+// Reproduced from the kokonutui Status Island reference, adapted to Slint +
+// the Theme tokens:
 //   MORPH  (reshape / peek)  ~ cubic-bezier(0.34, 1.56, 0.64, 1) 450ms
 //   SWAP   (content enter/exit) cubic-bezier(0.23, 1, 0.32, 1) 220ms, y ±6px
 //   CHECK  pop-in            300ms, 80ms delay (pathLength is not animatable)
@@ -120,21 +123,24 @@ component StatusIcon inherits Rectangle {
 // small action pill button (white/12 -> white/20 on hover, 12px text).
 component ActionPill inherits Rectangle {
     in property <string> label;
+    // the row is shorter than the pill in the collapsed view: the caller
+    // decides the height, the label always stays centred in it.
+    in property <length> bar-height: 24px;
     callback clicked();
-    height: 24px;
+    height: root.bar-height;
     width: txt.preferred-width + 20px;
-    border-radius: 12px;
+    border-radius: root.bar-height / 2;
     background: ta.has-hover ? Theme.island-action-hover : Theme.island-action;
     animate background { duration: 120ms; }
     accessible-role: button;
     accessible-label: root.label;
     txt := Text {
         x: 10px;
+        y: (root.height - self.height) / 2;
         text: root.label;
         font-size: 12px;
         font-weight: 500;
         color: Theme.text-strong;
-        vertical-alignment: center;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -153,7 +159,18 @@ component IslandRow inherits Rectangle {
 
     HorizontalLayout {
         spacing: 10px;
-        StatusIcon { status: root.step.status; progress: root.step.progress; reduced: root.reduced; }
+        // Slint's `alignment` moves the items along the MAIN axis only (the
+        // horizontal one here) — it cannot centre anything vertically. The
+        // second axis is driven by `cross-axis-alignment`: an item with a
+        // fixed height keeps that height and is pinned to the TOP of the row
+        // unless it asks for `cross-axis-self-alignment: center`. That is
+        // what keeps the ring on the text's line instead of the top edge.
+        StatusIcon {
+            status: root.step.status;
+            progress: root.step.progress;
+            reduced: root.reduced;
+            cross-axis-self-alignment: center;
+        }
         left := HorizontalLayout {
             horizontal-stretch: 1;
             spacing: 4px;
@@ -162,16 +179,20 @@ component IslandRow inherits Rectangle {
                 font-size: 13px;
                 color: Theme.text-strong;
                 overflow: elide;
+                vertical-alignment: center;
             }
             if root.step.detail != "" : Text {
                 text: "· " + root.step.detail;
                 font-size: 12px;
                 color: Theme.island-detail;
                 overflow: elide;
+                vertical-alignment: center;
             }
         }
         if root.show-action : ActionPill {
             label: "Открыть AUVPN";
+            bar-height: 20px;
+            cross-axis-self-alignment: center;
             clicked => { root.open-clicked(); }
         }
         // element-level `else if` is not valid Slint — complementary conditions
@@ -181,6 +202,7 @@ component IslandRow inherits Rectangle {
             height: 4px;
             border-radius: 2px;
             background: Theme.island-ring-track;
+            cross-axis-self-alignment: center;
             Rectangle {
                 width: 46px * Math.max(0, Math.min(1, root.step.progress));
                 height: 4px;
@@ -212,8 +234,15 @@ component IslandPill inherits Rectangle {
         spacing: 10px;
         padding-left: 16px;
         padding-right: 16px;
-        alignment: center;
-        StatusIcon { status: root.step.status; progress: root.step.progress; reduced: root.reduced; }
+        // the label, the detail and the percentage must sit on ONE line with
+        // the ring. `alignment` would only move them along the horizontal
+        // axis, so the ring is centred with `cross-axis-self-alignment`.
+        StatusIcon {
+            status: root.step.status;
+            progress: root.step.progress;
+            reduced: root.reduced;
+            cross-axis-self-alignment: center;
+        }
         left := HorizontalLayout {
             horizontal-stretch: 1;
             spacing: 4px;
@@ -222,16 +251,20 @@ component IslandPill inherits Rectangle {
                 font-size: 13px;
                 color: Theme.text-strong;
                 overflow: elide;
+                vertical-alignment: center;
             }
             if root.step.detail != "" : Text {
                 text: "· " + root.step.detail;
                 font-size: 13px;
                 color: Theme.island-detail;
                 overflow: elide;
+                vertical-alignment: center;
             }
         }
         if root.finished : ActionPill {
             label: "Открыть AUVPN";
+            bar-height: 24px;
+            cross-axis-self-alignment: center;
             clicked => { root.open-clicked(); }
         }
         if !root.finished && root.percent-text != "" : Text {
@@ -257,14 +290,24 @@ export component IslandWindow inherits Window {
     in property <[IslandStep]> steps;
     in property <int> current: -1;
     in property <string> percent-text: "";
+    in property <string> antidpi-line: "";
     in property <bool> finished: false;
     in property <bool> reduced: false;
     // driven from Rust (island.rs) for the exit animation before hide()
     in property <bool> exiting: false;
     callback open-requested();
     callback skip-requested();
+    // fired when the hover state flips: Rust re-cuts the window region so
+    // the island only captures clicks over its visible content.
+    callback expanded-changed(bool);
 
-    property <bool> expanded: hover.has-hover;
+    // the hover drives the expansion; code may also force it (UI snapshots).
+    // `force-expanded` exists because a plain `set_expanded()` is overwritten
+    // by the `hover.has-hover` binding — the snapshot tests need the card.
+    in property <bool> force-expanded: false;
+    in property <bool> expanded: root.force-expanded || hover.has-hover;
+    // notify Rust when the hover state flips (window region must follow)
+    changed expanded => { root.expanded-changed(root.expanded); }
 
     // the pill step: `current` if valid, else the last step, else a blank.
     property <IslandStep> blank: { label: "Подготовка", detail: "", status: 1, progress: -1 };
@@ -286,11 +329,13 @@ export component IslandWindow inherits Window {
             animate opacity { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
 
             // Slint has no `for i < N` range loop — two explicit layers (i=0, i=1)
+            // Top-anchored: the deck recedes DOWNWARD behind the pill, mirroring
+            // the bottom-anchored original.
             Rectangle {
                 width: pill.width * 0.94;
                 height: 40px * 0.94;
                 x: pill.x + (pill.width - self.width) / 2;
-                y: pill.y - 5px;
+                y: pill.y + 7px;
                 border-radius: 20px;
                 background: Theme.island-surface;
                 border-width: 1px;
@@ -301,7 +346,7 @@ export component IslandWindow inherits Window {
                 width: pill.width * 0.88;
                 height: 40px * 0.88;
                 x: pill.x + (pill.width - self.width) / 2;
-                y: pill.y - 10px;
+                y: pill.y + 15px;
                 border-radius: 20px;
                 background: Theme.island-surface;
                 border-width: 1px;
@@ -310,7 +355,7 @@ export component IslandWindow inherits Window {
             }
         }
 
-        // collapsed pill
+        // collapsed pill — anchored to the TOP edge, grows downward on hover
         pill := IslandPill {
             step: root.cur;
             finished: root.finished;
@@ -318,29 +363,30 @@ export component IslandWindow inherits Window {
             reduced: root.reduced;
             expanded: root.expanded;
             x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - 20px;
+            y: 0;
             opacity: root.expanded ? 0 : 1;
             animate opacity { duration: 220ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-            animate y { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
             open-clicked => { root.open-requested(); }
         }
 
-        // expanded card (one row per step)
+        // expanded card (one row per step) — anchored to the TOP edge and
+        // extending DOWNWARD, so the island reads as a notch at the top.
         card := Rectangle {
             visible: root.expanded && root.steps.length > 0;
             // morph-grow approximation: animate width (no `scale` on Rectangle in Slint)
             width: root.expanded ? 320px : 294px;
             animate width { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
-            height: 28px + root.steps.length * 20px + Math.max(0, root.steps.length - 1) * 14px;
+            height: 28px + root.steps.length * 20px + Math.max(0, root.steps.length - 1) * 14px
+                + (root.antidpi-line != "" ? 18px : 0);
             x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - 20px;
+            y: 0;
             border-radius: 20px;
             background: Theme.island-surface;
             border-width: 1px;
             border-color: Theme.island-ring;
             opacity: root.expanded ? 1 : 0;
             animate opacity { duration: 220ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
-            animate y { duration: 450ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+            clip: true;
 
             VerticalLayout {
                 spacing: 14px;
@@ -355,6 +401,12 @@ export component IslandWindow inherits Window {
                     show-action: root.finished && idx == root.steps.length - 1;
                     open-clicked => { root.open-requested(); }
                 }
+                if root.antidpi-line != "" : Text {
+                    text: root.antidpi-line;
+                    font-size: 12px;
+                    color: Theme.island-detail;
+                    overflow: elide;
+                }
             }
         }
 
@@ -363,7 +415,7 @@ export component IslandWindow inherits Window {
             width: root.expanded ? card.width : pill.width;
             height: root.expanded ? card.height : pill.height;
             x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - 20px;
+            y: 0;
             mouse-cursor: root.expanded ? default : pointer;
         }
     }

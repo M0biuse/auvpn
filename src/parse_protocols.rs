@@ -46,6 +46,27 @@ fn alpn_list(p: &HashMap<String, String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// uTLS fingerprints the bundled sing-box understands. The upstream regularly
+/// publishes values the core rejects (`unsafe`) or a mangled pair
+/// (`chromefp=chrome`); a single bad outbound makes the core reject the whole
+/// config, so every fingerprint is normalized here.
+const UTLS_FINGERPRINTS: &[&str] = &[
+    "chrome", "firefox", "edge", "safari", "ios", "android", "qq", "random", "randomized",
+];
+
+/// Map a raw `fp=` value onto a fingerprint the core accepts. A mangled value
+/// keeps the intended fingerprint after the last "="; anything unknown falls
+/// back to `chrome` — the core default — so the server stays usable.
+fn fingerprint(raw: &str) -> &'static str {
+    let raw = raw.trim().to_ascii_lowercase();
+    let tail = raw.rsplit('=').next().unwrap_or("");
+    UTLS_FINGERPRINTS
+        .iter()
+        .find(|k| **k == tail || **k == raw.as_str())
+        .copied()
+        .unwrap_or("chrome")
+}
+
 fn tls_obj(
     server_name: &str,
     insecure: bool,
@@ -62,7 +83,7 @@ fn tls_obj(
         tls["alpn"] = json!(alpn);
     }
     if let Some(fp) = fp.filter(|f| !f.is_empty()) {
-        tls["utls"] = json!({ "enabled": true, "fingerprint": fp });
+        tls["utls"] = json!({ "enabled": true, "fingerprint": fingerprint(fp) });
     }
     if let Some((pbk, sid)) = reality {
         tls["reality"] = json!({ "enabled": true, "public_key": pbk, "short_id": sid });
@@ -193,6 +214,12 @@ pub(crate) fn parse_vless(line: &str) -> Option<ParsedServer> {
         "uuid": uuid,
     });
     if let Some(flow) = nonempty(p.get("flow").map(String::as_str)) {
+        // The core knows a fixed set of flows. A link with a flow it does
+        // not know would break the whole config — one such link out of
+        // thousands is enough — so the link is dropped instead.
+        if !matches!(flow.as_str(), "xtls-rprx-vision") {
+            return None;
+        }
         ob["flow"] = json!(flow);
     }
     let security = p.get("security").map(String::as_str).unwrap_or("none");

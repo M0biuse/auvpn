@@ -13,6 +13,11 @@ anyhow = "1"
 [build-dependencies]
 slint-build = "=1.19.0"
 
+[dev-dependencies]
+# Headless UI snapshot tests only (never in release builds).
+i-slint-backend-testing = { version = "1", features = ["renderer-software"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [profile.release]
 lto = true
 strip = true

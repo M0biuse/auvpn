@@ -20,11 +20,11 @@ component AppCell inherits Rectangle {
     if root.app.icon.width == 0 : Rectangle {
         x: 20px; y: 6px; width: 56px; height: 56px;
         border-radius: 4px; background: Theme.bg-neutral; border-width: 1px; border-color: Theme.text-hint;
-        Text { text: "EXE"; color: Theme.text; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+        Text { width: 100%; height: 100%; text: "EXE"; color: Theme.text; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
     }
     if root.app.selected : Text {
         x: 80px; y: 4px; width: 12px; height: 14px;
-        text: "✓"; color: Theme.accent; font-size: 12px; horizontal-alignment: center;
+        text: "✓"; color: Theme.accent; font-size: 12px; horizontal-alignment: center; vertical-alignment: center;
     }
     Text { x: 4px; y: 66px; width: 88px; height: 18px; text: root.app.name; overflow: elide; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; font-size: 11px; }
     focus := FocusScope {
@@ -58,8 +58,8 @@ export component AppsPicker inherits Rectangle {
         spacing: 4px;
         // Only the viewport grows; header, tabs and footer keep their fixed heights.
         alignment: stretch;
-        Text { height: 18px; text: root.browsers ? "Выберите браузеры" : "Выберите приложения"; color: Theme.text-strong; font-size: 14px; }
-        Text { height: 16px; text: "Выбранные через VPN, остальные напрямую. Требуются TUN и права администратора."; overflow: elide; color: Theme.text-hint; font-size: 11px; }
+        Text { height: 18px; text: root.browsers ? "Выберите браузеры" : "Выберите приложения"; color: Theme.text-strong; font-size: 14px; vertical-alignment: center; }
+        Text { height: 16px; text: "Выбранные через VPN, остальные напрямую. Требуются TUN и права администратора."; overflow: elide; color: Theme.text-hint; font-size: 11px; vertical-alignment: center; }
         HorizontalLayout {
             spacing: 8px;
             Chip { label: "Запущенные"; selected: root.tab == 0; clicked => { root.tab = 0; root.inspected = ""; grid.content-y = 0px; } }
@@ -85,8 +85,8 @@ export component AppsPicker inherits Rectangle {
                 }
             }
         }
-        Text { height: 16px; text: root.inspected; overflow: elide; color: Theme.text; font-size: 10px; accessible-label: root.inspected; }
-        Text { height: root.status == "" ? 0px : 14px; text: root.status; overflow: elide; color: Theme.text-hint; font-size: 10px; accessible-label: root.status + " DNS Windows может быть общим."; }
+        Text { height: 16px; text: root.inspected; overflow: elide; color: Theme.text; font-size: 10px; vertical-alignment: center; accessible-label: root.inspected; }
+        Text { height: root.status == "" ? 0px : 14px; text: root.status; overflow: elide; color: Theme.text-hint; font-size: 10px; vertical-alignment: center; accessible-label: root.status + " DNS Windows может быть общим."; }
         HorizontalLayout {
             spacing: 8px;
             Rectangle { horizontal-stretch: 1; }

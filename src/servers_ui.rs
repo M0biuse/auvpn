@@ -1,11 +1,44 @@
 //! Servers popup wiring: test buttons, live snapshot drain (with an instant
-//! selection override), and manual-pin / auto-mode handlers. Extracted from
-//! main.rs so the entry point stays thin (<= 500 lines rule).
+//! selection override), manual-pin / auto-mode handlers and the switcher
+//! between the two upstream lists (VPN (BL) and Белые списки (WL)).
+//! Extracted from main.rs so the entry point stays thin (<= 500 lines rule).
 
 use crate::{panel, worker, ServerRow, ServerWindow};
 use slint::{ComponentHandle, Model};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
+
+/// Rows of one list only: the window shows one list at a time.
+fn visible(rows: &[panel::RowData], tab: u8) -> Vec<ServerRow> {
+    rows.iter()
+        .filter(|r| r.source == tab)
+        .map(|r| ServerRow {
+            tag: r.tag.clone().into(),
+            address: r.address.clone().into(),
+            name: r.name.clone().into(),
+            ping: if r.ping_ms < 0 { "—".into() } else { format!("{} ms", r.ping_ms).into() },
+            ping_ms: r.ping_ms as i32,
+            speed: if r.speed_bps > 0 {
+                panel::fmt_speed(r.speed_bps)
+            } else {
+                panel::fmt_speed(r.test_speed_bps)
+            }.into(),
+            traffic: panel::fmt_bytes(r.traffic_b).into(),
+            active: r.active,
+            testing_ping: r.testing_ping,
+            testing_speed: r.testing_speed,
+        })
+        .collect()
+}
+
+/// How many servers each list holds (shown next to the tab captions).
+fn counts(rows: &[panel::RowData]) -> (i32, i32) {
+    let bl = rows.iter().filter(|r| r.source == 0).count();
+    let wl = rows.iter().filter(|r| r.source == 1).count();
+    (bl as i32, wl as i32)
+}
 
 /// Wire the servers popup. Returns the drain timer (keep it alive in the caller).
 pub fn wire(
@@ -14,6 +47,8 @@ pub fn wire(
     tx_test: mpsc::Sender<panel::TestCmd>,
     tx_cmd: mpsc::Sender<worker::Command>,
 ) -> slint::Timer {
+    // open on the list that was in use last time
+    win.set_source_tab(crate::config::source().id() as i32);
     win.on_ping_all({
         let tx = tx_test.clone();
         move || { crate::profiler::invalidate(); let _ = tx.send(panel::TestCmd::PingAll); }
@@ -31,11 +66,15 @@ pub fn wire(
         move |tag| { crate::profiler::invalidate(); let _ = tx.send(panel::TestCmd::SpeedOne(tag.to_string())); }
     });
 
-    let sel_override: std::rc::Rc<std::cell::RefCell<Option<(Option<String>, std::time::Instant)>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(None));
+    let sel_override: Rc<RefCell<Option<(Option<String>, std::time::Instant)>>> =
+        Rc::new(RefCell::new(None));
+    // last full snapshot: the window filters it by the active tab, so the
+    // list can be switched without waiting for the next poll
+    let rows_cache: Rc<RefCell<Vec<panel::RowData>>> = Rc::new(RefCell::new(Vec::new()));
     let rows_weak = win.as_weak();
     let rows_timer = slint::Timer::default();
     let drain_override = sel_override.clone();
+    let drain_cache = rows_cache.clone();
     rows_timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), move || {
         let mut last = None;
         while let Ok(rows) = rx.try_recv() {
@@ -55,6 +94,7 @@ pub fn wire(
                     }
                 };
                 let rows = snap.rows;
+                *drain_cache.borrow_mut() = rows.clone();
                 // live effective choice from the core (urltest in auto, pin in manual)
                 let auto_tag = rows
                     .iter()
@@ -69,26 +109,12 @@ pub fn wire(
                     .find(|r| r.tag == selected_tag)
                     .map(|r| r.name.clone())
                     .unwrap_or_default();
-                let slint_rows: Vec<ServerRow> = rows
-                    .into_iter()
-                    .map(|r| ServerRow {
-                        tag: r.tag.into(),
-                        address: r.address.into(),
-                        name: r.name.into(),
-                        ping: if r.ping_ms < 0 { "—".into() } else { format!("{} ms", r.ping_ms).into() },
-                        ping_ms: r.ping_ms as i32,
-                        speed: if r.speed_bps > 0 {
-                            panel::fmt_speed(r.speed_bps)
-                        } else {
-                            panel::fmt_speed(r.test_speed_bps)
-                        }.into(),
-                        traffic: panel::fmt_bytes(r.traffic_b).into(),
-                        active: r.active,
-                        testing_ping: r.testing_ping,
-                        testing_speed: r.testing_speed,
-                    })
-                    .collect();
-                p.set_rows(slint::ModelRc::new(slint::VecModel::from(slint_rows)));
+                let tab = p.get_source_tab() as u8;
+                eprintln!("DBG drain: snapshot_rows={} tab={}", rows.len(), tab);
+                p.set_rows(slint::ModelRc::new(slint::VecModel::from(visible(&rows, tab))));
+                let (bl, wl) = counts(&rows);
+                p.set_bl_count(bl);
+                p.set_wl_count(wl);
                 p.set_any_testing(any_testing);
                 p.set_active_name(active_name.into());
                 p.set_auto_mode(auto_mode);
@@ -98,6 +124,22 @@ pub fn wire(
                 p.set_progress_done(snap.progress.1 as i32);
                 p.set_progress_total(snap.progress.2 as i32);
             }
+        }
+    });
+
+    // list switcher: show the other list right away, tell the worker after
+    win.on_switch_source({
+        let tx = tx_cmd.clone();
+        let pw = win.as_weak();
+        let cache = rows_cache.clone();
+        move |tab| {
+            let tab = tab as u8;
+            if let Some(p) = pw.upgrade() {
+                p.set_source_tab(tab as i32);
+                let rows = cache.borrow();
+                p.set_rows(slint::ModelRc::new(slint::VecModel::from(visible(&rows, tab))));
+            }
+            let _ = tx.send(worker::Command::SwitchSource(tab));
         }
     });
 

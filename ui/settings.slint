@@ -9,6 +9,7 @@ export { AppRow }
 import { TestBtn, ToggleSwitch, NavBtn } from "widgets.slint";
 import { ConnectionSection, TunSection } from "settings_conn.slint";
 import { GeneralSection, RoutingSection, DnsSection, SubscriptionSection, CoreSection, SecuritySection, InterfaceSection, DiagSection } from "settings_misc.slint";
+import { DpiSection } from "settings_dpi.slint";
 
 export component SettingsWindow inherits Window {
     in-out property <[string]> routing-rules;
@@ -84,6 +85,19 @@ export component SettingsWindow inherits Window {
     in-out property <[string]> profile-summary;
     in property <string> profile-last-scan: "";
     in property <bool> profile-scanning: false;
+    // anti-DPI module
+    in-out property <bool> antidpi-enabled: false;
+    in-out property <int> antidpi-mode: 0;              // 0 auto, 1 manual
+    in-out property <int> antidpi-strategy: 0;          // catalogue index
+    in property <[string]> antidpi-labels;
+    in property <string> antidpi-phase: "";
+    in property <string> antidpi-detail: "";
+    in property <string> antidpi-message: "";
+    in property <string> antidpi-note: "";
+    in property <string> antidpi-warning: "";
+    in property <bool> antidpi-service-missing: false;
+    in property <bool> antidpi-scanning: false;
+    in-out property <bool> antidpi-dns-enabled: false;
 
     in-out property <[string]> selected-apps;
     in-out property <[string]> selected-browsers;
@@ -97,6 +111,9 @@ export component SettingsWindow inherits Window {
     callback apply-settings();
     callback restart-elevated();
     callback rescan();
+    callback rescan-antidpi();
+    callback install-antidpi-service();
+    callback toggle-antidpi-dns();
 
     if root.apps-open : AppsPicker {
         x: 12px; y: 8px; width: 720px; height: 404px;
@@ -141,16 +158,19 @@ export component SettingsWindow inherits Window {
                 ToggleSwitch {
                     height: 20px;
                     on: root.advanced-mode;
+                    cross-axis-self-alignment: center;
                     toggled => { root.advanced-mode = !root.advanced-mode; }
                 }
                 Rectangle {
                     width: 8px; height: 8px; border-radius: 4px;
+                    cross-axis-self-alignment: center;
                     background: root.connected ? Theme.accent : Theme.bg-neutral;
                 }
                 TestBtn {
                     width: 110px;
                     label: "Применить";
                     highlighted: true;
+                    cross-axis-self-alignment: center;
                     clicked => { root.apply-settings(); }
                 }
             }
@@ -173,6 +193,7 @@ export component SettingsWindow inherits Window {
                     NavBtn { label: "Безопасность"; active: root.section == 7; clicked => { root.section = 7; } }
                     NavBtn { label: "Интерфейс"; active: root.section == 8; clicked => { root.section = 8; } }
                     NavBtn { label: "Диагностика"; active: root.section == 9; clicked => { root.section = 9; } }
+                    NavBtn { label: "Обход DPI"; active: root.section == 10; clicked => { root.section = 10; } }
                     Rectangle { vertical-stretch: 1; }
                 }
 
@@ -271,6 +292,23 @@ export component SettingsWindow inherits Window {
                             summary: root.profile-summary;
                             scanning: root.profile-scanning;
                             rescan => { root.rescan(); }
+                        }
+                        if root.section == 10 : DpiSection {
+                            enabled <=> root.antidpi-enabled;
+                            mode <=> root.antidpi-mode;
+                            strategy <=> root.antidpi-strategy;
+                            strategy-labels: root.antidpi-labels;
+                            phase: root.antidpi-phase;
+                            detail: root.antidpi-detail;
+                            message: root.antidpi-message;
+                            note: root.antidpi-note;
+                            warning: root.antidpi-warning;
+                            service-missing: root.antidpi-service-missing;
+                            scanning: root.antidpi-scanning;
+                            dns-enabled <=> root.antidpi-dns-enabled;
+                            rescan => { root.rescan-antidpi(); }
+                            install-service => { root.install-antidpi-service(); }
+                            toggle-dns => { root.toggle-antidpi-dns(); }
                         }
                     }
                 }

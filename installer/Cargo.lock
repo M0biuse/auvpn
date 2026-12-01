@@ -446,6 +446,8 @@ name = "auvpn-installer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "i-slint-backend-testing",
+ "image",
  "sha2",
  "slint",
  "slint-build",

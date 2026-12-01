@@ -69,6 +69,11 @@ export component SettingRow inherits Rectangle {
         spacing: 10px;
         padding-left: 4px;
         padding-right: 4px;
+        // The control on the right has a fixed height (20px for the toggle,
+        // 24px for the pickers), so it would be pinned to the TOP of the row
+        // while the label column is centred. `cross-axis-alignment: center`
+        // puts both on the same line.
+        cross-axis-alignment: center;
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
@@ -94,7 +99,8 @@ export component NavBtn inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
     callback clicked();
-    height: 30px;
+    // 28px: the settings window fits 11 nav items into its 334px body
+    height: 28px;
     border-radius: 8px;
     background: root.active ? Theme.fill-active : (ta.has-hover ? Theme.fill-rest : transparent);
     accessible-role: tab;
@@ -133,6 +139,9 @@ export component Chip inherits Rectangle {
     accessible-label: root.label;
     chip-text := Text {
         x: 12px;
+        // the chip is 28px tall: without an explicit height the text box
+        // collapses to its own height and `vertical-alignment` does nothing
+        height: 100%;
         text: root.label;
         font-size: 12px;
         font-weight: root.selected ? 600 : 400;

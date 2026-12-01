@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { ListView } from "std-widgets.slint";
-import { TestBtn } from "widgets.slint";
+import { TestBtn, Chip } from "widgets.slint";
 
 export struct ServerRow {
     tag: string,
@@ -110,6 +110,10 @@ export component ServerWindow inherits Window {
     in property <bool> auto-mode: true;
     in property <string> pinned-tag: "";
     in property <string> auto-tag: "";
+    // active list: 0 = VPN (BL), 1 = Белые списки (WL)
+    in property <int> source-tab: 0;
+    in property <int> bl-count: 0;
+    in property <int> wl-count: 0;
     // single source of truth for the highlight: manual pin wins over the live
     // auto choice, so switching never shows two selected rows at once
     property <string> selected-tag: root.pinned-tag != "" ? root.pinned-tag : root.auto-tag;
@@ -120,6 +124,7 @@ export component ServerWindow inherits Window {
     callback speed-one(string);
     callback select-server(string);
     callback toggle-auto();
+    callback switch-source(int);
 
     Rectangle {
         width: 100%;
@@ -162,6 +167,39 @@ export component ServerWindow inherits Window {
                 }
             }
             HorizontalLayout {
+                height: 28px;
+                spacing: 6px;
+                Chip {
+                    label: "VPN (BL) · " + root.bl-count;
+                    selected: root.source-tab == 0;
+                    clicked => { root.switch-source(0); }
+                }
+                Chip {
+                    label: "Белые списки (WL) · " + root.wl-count;
+                    selected: root.source-tab == 1;
+                    clicked => { root.switch-source(1); }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.source-tab == 0
+                        ? "Основной список VPN (чёрный список)"
+                        : "Профили белых списков";
+                    font-size: 11px;
+                    color: Theme.text-faint;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Text {
+                visible: (root.source-tab == 0 && root.bl-count == 0)
+                    || (root.source-tab == 1 && root.wl-count == 0);
+                text: root.source-tab == 0
+                    ? "Список пуст — обновите конфиг на доке (значок обновления)."
+                    : "Белые списки не загружены — обновите конфиг на доке (значок обновления).";
+                font-size: 11px;
+                color: Theme.text-hint;
+            }
+            HorizontalLayout {
                 height: 24px;
                 Text { width: 150px; text: "Адрес"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
                 Text { width: 150px; text: "Название"; font-size: 11px; color: Theme.text-hint; vertical-alignment: center; }
@@ -175,12 +213,14 @@ export component ServerWindow inherits Window {
                         width: 66px;
                         label: root.progress-kind == 1 ? "" + root.progress-done + "/" + root.progress-total : "Пинг всех";
                         disabled: root.any-testing;
+                        cross-axis-self-alignment: center;
                         clicked => { root.ping-all(); }
                     }
                     TestBtn {
                         width: 88px;
                         label: root.progress-kind == 2 ? "" + root.progress-done + "/" + root.progress-total : "Скорость всех";
                         disabled: root.any-testing;
+                        cross-axis-self-alignment: center;
                         clicked => { root.speed-all(); }
                     }
                 }
@@ -191,7 +231,7 @@ export component ServerWindow inherits Window {
                 spacing: 6px;
                 Rectangle {
                     width: 8px; height: 8px; border-radius: 4px;
-                    y: (parent.height - self.height) / 2;
+                    cross-axis-self-alignment: center;
                     background: root.active-name == "" ? Theme.bg-neutral : Theme.accent;
                 }
                 Text {
@@ -251,7 +291,7 @@ export component ServerWindow inherits Window {
                             spacing: 6px;
                             Rectangle {
                                 width: 8px; height: 8px; border-radius: 4px;
-                                y: (parent.height - self.height) / 2;
+                                cross-axis-self-alignment: center;
                                 background: sel ? Theme.accent : Theme.bg-neutral;
                             }
                             Text {
@@ -279,11 +319,13 @@ export component ServerWindow inherits Window {
                             IconTestBtn {
                                 commands: "M3 12h4l3 8l4 -16l3 8h4";
                                 disabled: row.testing-ping;
+                                cross-axis-self-alignment: center;
                                 clicked => { root.ping-one(row.tag); }
                             }
                             IconTestBtn {
                                 commands: "M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2 M7 11l5 5l5 -5 M12 4v12";
                                 disabled: row.testing-speed;
+                                cross-axis-self-alignment: center;
                                 clicked => { root.speed-one(row.tag); }
                             }
                         }

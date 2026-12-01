@@ -1,0 +1,8 @@
+[package]
+name = "auvpn-antidpi"
+version = "0.1.0"
+edition = "2021"
+description = "Shared anti-DPI core: strategy catalogue, verdict rules and the service protocol"
+license = "AGPL-3.0-only"
+
+[dependencies]

@@ -1,5 +1,5 @@
 //! sing-box config generation, split out of config.rs (500-line file limit).
-use super::servers;
+use super::{blacklist, whitelist, ParsedServer};
 use crate::profile::{effective, protocol_name};
 use serde_json::{json, Value};
 
@@ -75,36 +75,60 @@ pub fn build_config() -> Value {
 
 pub fn build_config_with(s: &crate::settings::Settings) -> Value {
     let eff = effective(s);
-    let mut outbounds: Vec<Value> = servers().into_iter().map(|sv| {
-        let mut ob = sv.outbound;
+    let bl = blacklist();
+    let wl = whitelist();
+    let mut outbounds: Vec<Value> = bl.iter().chain(wl.iter()).map(|sv| {
+        let mut ob = sv.outbound.clone();
         // Policy overrides the generated copy, never the imported profile.
         if !s.security.allow_insecure && ob["tls"]["insecure"] == true {
             ob["tls"]["insecure"] = json!(false);
         }
         ob
     }).collect();
-    let mut tags: Vec<String> = outbounds
-        .iter()
-        .map(|o| o["tag"].as_str().unwrap_or("").to_string())
-        .collect();
     // Order the automatic group by the profile's protocol priority. The manual
     // flow (Ping all -> pick -> Connect) is untouched: this only sets urltest's
     // initial try order, never a pinned selection.
-    if !eff.protocol_priority.is_empty() {
-        let protos: Vec<String> = outbounds.iter().map(|o| protocol_name(o)).collect();
-        tags = crate::profile::reorder_by_priority(tags.into_iter().zip(protos).collect(), &eff.protocol_priority);
-    }
+    let priority = |list: &[ParsedServer]| -> Vec<String> {
+        let tags: Vec<String> = list
+            .iter()
+            .map(|s| s.outbound["tag"].as_str().unwrap_or("").to_string())
+            .collect();
+        if eff.protocol_priority.is_empty() {
+            return tags;
+        }
+        let protos: Vec<String> = list.iter().map(|s| protocol_name(&s.outbound)).collect();
+        crate::profile::reorder_by_priority(
+            tags.into_iter().zip(protos).collect(),
+            &eff.protocol_priority,
+        )
+    };
+    let bl_tags = priority(&bl);
+    let wl_tags = priority(&wl);
     // direct outbound: target for bypass rules (LAN / .ru)
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
     outbounds.push(json!({
         "type": "urltest", "tag": "auto",
-        "outbounds": tags,
+        "outbounds": bl_tags.clone(),
         "url": "https://www.gstatic.com/generate_204",
         "interval": s.core.urltest_interval, "tolerance": s.core.urltest_tolerance
     }));
+    // The white lists get their own automatic group, so the black list keeps
+    // behaving exactly as before and the two lists never compete for a slot.
+    if !wl_tags.is_empty() {
+        outbounds.push(json!({
+            "type": "urltest", "tag": "wl-auto",
+            "outbounds": wl_tags.clone(),
+            "url": "https://www.gstatic.com/generate_204",
+            "interval": s.core.urltest_interval, "tolerance": s.core.urltest_tolerance
+        }));
+    }
     // selector on top: default = auto, user can pin any server via Clash API
     let mut select_tags = vec!["auto".to_string()];
-    select_tags.extend(tags);
+    if !wl_tags.is_empty() {
+        select_tags.push("wl-auto".to_string());
+    }
+    select_tags.extend(bl_tags.iter().cloned());
+    select_tags.extend(wl_tags.iter().cloned());
     outbounds.push(json!({
         "type": "selector", "tag": "select",
         "outbounds": select_tags

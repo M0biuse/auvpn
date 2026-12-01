@@ -1,14 +1,18 @@
-//! Config generation. Server list comes from the subscription parser
+//! Config generation. Server lists come from the subscription parser
 //! (fetch.rs + parse.rs); a small builtin set is the offline fallback.
-//! The `auto` urltest group picks the fastest live server; the `select`
-//! selector group on top lets the user pin a specific server manually.
+//! Each list gets its own `urltest` group — `auto` for the black list and
+//! `wl-auto` for the white lists — and the `select` selector on top lets the
+//! user pin a specific server from either list manually.
 
 use crate::parse::{self, ParsedServer};
 use serde_json::json;
-use std::collections::HashMap;
-use std::sync::RwLock;
-#[cfg(not(test))]
-use std::sync::OnceLock;
+
+#[path = "config_store.rs"]
+mod store;
+pub use store::{
+    all_servers, auto_group, blacklist, reorder_by_ping, retag, selection, servers,
+    set_selection, set_servers, set_source, set_whitelist, source, source_of, whitelist,
+};
 
 pub fn data_dir() -> std::path::PathBuf {
     #[cfg(test)]
@@ -34,70 +38,22 @@ pub fn data_dir() -> std::path::PathBuf {
     }
 }
 
-fn store() -> &'static RwLock<Vec<ParsedServer>> {
-    #[cfg(test)]
-    {
-        thread_local! { static STORE: &'static RwLock<Vec<ParsedServer>> = Box::leak(Box::new(RwLock::new(Vec::new()))); }
-        return STORE.with(|s| *s);
-    }
-    #[cfg(not(test))]
-    {
-        static STORE: OnceLock<RwLock<Vec<ParsedServer>>> = OnceLock::new();
-        STORE.get_or_init(|| RwLock::new(Vec::new()))
-    }
-}
-
-pub fn set_servers(list: Vec<ParsedServer>) {
-    *store().write().unwrap() = list;
-}
-
-pub fn servers() -> Vec<ParsedServer> {
-    store().read().unwrap().clone()
-}
-
-/// After a ping check: drop servers that failed (tested ping < 0) and sort the
-/// rest by ping ascending (lowest first). Untested servers keep their relative
-/// order and sink to the bottom. Never empties the list — if every tested
-/// server failed, the original set is kept so there is still something to try.
-pub fn reorder_by_ping(results: &HashMap<String, i64>) {
-    let mut servers = store().write().unwrap();
-    let mut kept: Vec<ParsedServer> = servers
-        .iter()
-        .filter(|s| !matches!(results.get(&s.tag), Some(&ms) if ms < 0))
-        .cloned()
-        .collect();
-    if kept.is_empty() {
-        kept = servers.clone();
-    }
-    // stable sort: known pings ascending, unknown (untested) last in place
-    kept.sort_by_key(|s| {
-        results.get(&s.tag).copied().filter(|&p| p >= 0).unwrap_or(i64::MAX)
-    });
-    *servers = kept;
-}
-
-/// Manually pinned server tag; None = automatic (urltest) mode.
-/// Persisted so the choice survives restarts and list updates.
-pub fn selection() -> Option<String> {
-    let t = std::fs::read_to_string(data_dir().join("selection.txt")).ok()?;
-    let t = t.trim().to_string();
-    if t.is_empty() { None } else { Some(t) }
-}
-
-pub fn set_selection(tag: Option<&str>) {
-    let _ = std::fs::write(data_dir().join("selection.txt"), tag.unwrap_or(""));
-}
-
 /// Load the cached subscription at startup; builtin fallback when empty.
+/// The white lists are optional: without a cache the tab simply stays empty.
 pub fn init() {
-    let cached = crate::fetch::load_cached()
-        .map(|t| parse::parse_list(&t))
+    let lists = crate::fetch::load_cached();
+    let cached = parse::parse_list(&lists.blacklist);
+    let wl = lists
+        .whitelist
+        .as_deref()
+        .map(parse::parse_whitelist)
         .unwrap_or_default();
     if cached.is_empty() {
         set_servers(builtin());
     } else {
         set_servers(cached);
     }
+    set_whitelist(wl);
 }
 
 /// Last-resort hardcoded servers (from BLACK_SS+All_RUS.txt) so the app
@@ -264,49 +220,6 @@ mod tests {
         }
     }
 
-    fn tags() -> Vec<String> {
-        servers().iter().map(|s| s.tag.clone()).collect()
-    }
-
-
-    #[test]
-    fn reorder_sorts_prunes_and_protects() {
-        // 1. sort ascending + prune dead + untested sink to bottom
-        set_servers(vec![srv("slow"), srv("dead"), srv("fast"), srv("mid"), srv("untested")]);
-        let results: HashMap<String, i64> = [
-            ("slow".to_string(), 800),
-            ("dead".to_string(), -1),
-            ("fast".to_string(), 120),
-            ("mid".to_string(), 350),
-        ]
-        .into_iter()
-        .collect();
-        reorder_by_ping(&results);
-        assert_eq!(tags(), vec!["fast", "mid", "slow", "untested"]);
-
-        // 2. individual ping of one server: only it is judged, rest untouched
-        set_servers(vec![srv("a"), srv("b"), srv("c")]);
-        let one: HashMap<String, i64> = [("b".to_string(), -1)].into_iter().collect();
-        reorder_by_ping(&one);
-        assert_eq!(tags(), vec!["a", "c"]);
-
-        // 3. all tested servers dead -> list must not be emptied
-        set_servers(vec![srv("x"), srv("y")]);
-        let all_dead: HashMap<String, i64> =
-            [("x".to_string(), -1), ("y".to_string(), -1)].into_iter().collect();
-        reorder_by_ping(&all_dead);
-        assert_eq!(tags(), vec!["x", "y"]);
-
-        // 4. equal pings keep stable relative order
-        set_servers(vec![srv("p"), srv("q"), srv("r")]);
-        let eq: HashMap<String, i64> =
-            [("p".to_string(), 200), ("q".to_string(), 200), ("r".to_string(), 100)]
-                .into_iter()
-                .collect();
-        reorder_by_ping(&eq);
-        assert_eq!(tags(), vec!["r", "p", "q"]);
-    }
-
     // --- environment-profile layering into generated config ---
 
     fn auto_group(cfg: &serde_json::Value) -> Vec<String> {
@@ -428,5 +341,36 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
         crate::core::CoreManager::check_config(&path).unwrap();
+    }
+
+    /// Live check of the white-list import against the real upstream files:
+    /// `cargo test live_white_list_import -- --ignored`
+    /// Fetches the four white-list profiles, parses them, and validates a
+    /// config that carries both lists (two urltest groups) with the real core.
+    #[test]
+    #[ignore]
+    fn live_white_list_import() {
+        let lists = crate::fetch::fetch_list().unwrap();
+        let wl = lists
+            .whitelist
+            .as_deref()
+            .map(parse::parse_whitelist)
+            .unwrap_or_default();
+        println!("white list: {} servers", wl.len());
+        assert!(!wl.is_empty(), "the white list must not be empty");
+        assert!(wl.iter().all(|s| s.tag.starts_with("wl-")));
+        assert!(wl.iter().all(|s| s.outbound["tag"] == s.tag));
+        let mut tags: Vec<&str> = wl.iter().map(|s| s.tag.as_str()).collect();
+        tags.sort_unstable();
+        tags.dedup();
+        assert_eq!(tags.len(), wl.len(), "white-list tags must be unique");
+        let bl = parse::parse_list(&lists.blacklist);
+        println!("black list: {} servers", bl.len());
+        assert!(!bl.is_empty());
+        set_servers(bl);
+        set_whitelist(wl);
+        let path = write_config().unwrap();
+        crate::core::CoreManager::check_config(&path).unwrap();
+        println!("check fixture: {}", path.display());
     }
 }

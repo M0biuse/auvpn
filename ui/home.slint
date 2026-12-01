@@ -55,7 +55,9 @@ component ScenarioTile inherits Rectangle {
             spacing: 6px;
             Rectangle {
                 width: 7px; height: 7px; border-radius: 4px;
-                y: (parent.height - self.height) / 2;
+                // the dot is centred on the row's line: a fixed height would
+                // pin it to the top of the layout
+                cross-axis-self-alignment: center;
                 background: root.active ? (root.connected ? Theme.accent : Theme.warning) : Theme.bg-neutral;
             }
             Text {
@@ -119,7 +121,7 @@ export component HomeWindow inherits Window {
                 Rectangle { horizontal-stretch: 1; }
                 Rectangle {
                     width: 8px; height: 8px; border-radius: 4px;
-                    y: (parent.height - self.height) / 2;
+                    cross-axis-self-alignment: center;
                     background: root.connected ? Theme.accent : Theme.bg-neutral;
                 }
                 Text {

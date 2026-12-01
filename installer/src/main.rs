@@ -69,3 +69,44 @@ fn main() -> anyhow::Result<()> {
     ui.run()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod ui_snapshot {
+    /// Renders both installer screens headlessly (software renderer, off-screen)
+    /// so layout can be verified without touching the user's desktop.
+    /// Run: `cargo test ui_snapshot -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "renders installer screens to run/installer-*.png"]
+    fn installer_screens_render() {
+        slint::platform::set_platform(Box::new(
+            i_slint_backend_testing::TestingBackend::new(i_slint_backend_testing::TestingBackendOptions {
+                renderer_name: Some("software".into()),
+                ..Default::default()
+            }),
+        ))
+        .expect("testing backend");
+        use slint::ComponentHandle;
+        let w = crate::InstallerWindow::new().unwrap();
+        w.set_destination("C:\\Users\\Test\\AppData\\Local\\AUVPN-App-0.1.0".into());
+        let docs = format!(
+            "{}\n\n────────────────────────────\n\n{}",
+            include_str!("../../legal/draft-terms.txt"),
+            include_str!("../../legal/draft-privacy.txt")
+        );
+        w.set_documents(docs.into());
+        w.show().unwrap();
+        let snap = w.window().take_snapshot().unwrap();
+        save(&snap, "D:/AUVPN/run/installer-main.png");
+        println!("main {}x{}", snap.width(), snap.height());
+        w.set_show_documents(true);
+        let snap = w.window().take_snapshot().unwrap();
+        save(&snap, "D:/AUVPN/run/installer-docs.png");
+        println!("docs {}x{}", snap.width(), snap.height());
+    }
+
+    fn save(snap: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, path: &str) {
+        let rgba: Vec<u8> = snap.as_slice().iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+        let img = image::RgbaImage::from_raw(snap.width(), snap.height(), rgba).unwrap();
+        img.save_with_format(path, image::ImageFormat::Png).unwrap();
+    }
+}

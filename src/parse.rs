@@ -6,8 +6,8 @@
 //! The public API and list-level logic live here; the per-protocol parsers and
 //! their private helpers live in `parse_protocols.rs` (kept flat in `src/`).
 
+use crate::source::Source;
 use serde_json::{json, Value};
-#[cfg(test)]
 use std::collections::HashSet;
 
 #[path = "parse_protocols.rs"]
@@ -34,8 +34,11 @@ pub fn parse_list(text: &str) -> Vec<ParsedServer> {
     parse_list_with_stats(text).0
 }
 
-/// Preserve every supported entry in source order, assigning unique internal tags.
-pub fn parse_list_with_stats(text: &str) -> (Vec<ParsedServer>, ParseStats) {
+/// Parse a list into sing-box outbounds. Every entry gets a unique internal
+/// tag of the shape `{prefix}{type}-{NNN}`, where the prefix namespaces the
+/// list (empty for the black list, `wl-` for the white lists) so both lists
+/// can live in one config without colliding.
+pub fn parse_list_for(text: &str, source: Source) -> (Vec<ParsedServer>, ParseStats) {
     let mut stats = ParseStats::default();
     let mut out: Vec<ParsedServer> = Vec::new();
     for line in text.lines() {
@@ -53,11 +56,45 @@ pub fn parse_list_with_stats(text: &str) -> (Vec<ParsedServer>, ParseStats) {
             continue;
         };
         let ob = &s.outbound;
-        s.tag = format!("{}-{:03}", ob["type"].as_str().unwrap_or("srv"), out.len());
+        s.tag = format!(
+            "{}{}-{:03}",
+            source.tag_prefix(),
+            ob["type"].as_str().unwrap_or("srv"),
+            out.len()
+        );
         s.outbound["tag"] = json!(s.tag);
         out.push(s);
     }
     (out, stats)
+}
+
+/// Parse the white lists. The upstream profiles overlap (the "mobile" list is
+/// a subset of the "full" one), so an entry that repeats the same endpoint
+/// and credentials collapses into a single row. Entries that differ only in
+/// the uTLS fingerprint stay separate: they are genuinely different outbounds.
+pub fn parse_whitelist(text: &str) -> Vec<ParsedServer> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut lines: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if seen.insert(link_identity(line)) {
+            lines.push(line);
+        }
+    }
+    parse_list_for(&lines.join("\n"), Source::Whitelist).0
+}
+
+/// Identity of a share link: everything except the display name.
+fn link_identity(line: &str) -> String {
+    line.split('#').next().unwrap_or(line).to_string()
+}
+
+/// Preserve every supported entry in source order, assigning unique internal tags.
+pub fn parse_list_with_stats(text: &str) -> (Vec<ParsedServer>, ParseStats) {
+    parse_list_for(text, Source::Blacklist)
 }
 
 pub fn parse_link(line: &str) -> Option<ParsedServer> {
@@ -85,6 +122,34 @@ pub fn parse_link(line: &str) -> Option<ParsedServer> {
 mod tests {
     use super::*;
     use base64::Engine;
+
+    #[test]
+    fn unknown_utls_fingerprint_falls_back_to_the_core_default() {
+        // the upstream publishes `fp=unsafe` and mangled `fp=chromefp=chrome`;
+        // sing-box rejects the whole config because of one unknown fingerprint
+        let link = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&fp=unsafe";
+        let s = parse_link(link).unwrap();
+        assert_eq!(s.outbound["tls"]["utls"]["fingerprint"], "chrome");
+        let link = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&fp=chromefp=chrome";
+        let s = parse_link(link).unwrap();
+        assert_eq!(s.outbound["tls"]["utls"]["fingerprint"], "chrome");
+        // a known fingerprint survives untouched
+        let link = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&fp=firefox";
+        let s = parse_link(link).unwrap();
+        assert_eq!(s.outbound["tls"]["utls"]["fingerprint"], "firefox");
+    }
+
+    #[test]
+    fn an_unknown_flow_drops_the_link_instead_of_the_config() {
+        // the upstream published `flow=xtls-rprx-vision-udp443`: the core
+        // does not know it and rejects the whole config because of it
+        let link = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&flow=xtls-rprx-vision-udp443";
+        assert!(parse_link(link).is_none(), "the link must be dropped");
+        // a known flow survives
+        let link = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&flow=xtls-rprx-vision";
+        let s = parse_link(link).expect("the link must be parsed");
+        assert_eq!(s.outbound["flow"], "xtls-rprx-vision");
+    }
 
     #[test]
     fn vmess_ws_tls() {
@@ -271,5 +336,40 @@ mod tests {
     fn unsupported_transport_skipped() {
         let link = "vless://u@h.com:443?type=xhttp&security=tls&sni=h.com#x";
         assert!(parse_link(link).is_none());
+    }
+
+    #[test]
+    fn white_list_tags_are_namespaced() {
+        let text = "vless://u@example.com:443?security=reality&pbk=k&sid=a#r\nhy2://pw@example.org:443#h";
+        let (list, _) = parse_list_for(text, Source::Whitelist);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].tag, "wl-vless-000");
+        assert_eq!(list[1].tag, "wl-hysteria2-001");
+        assert_eq!(list[0].outbound["tag"], "wl-vless-000");
+        // the black list keeps its historic tag shape
+        let (bl, _) = parse_list_for(text, Source::Blacklist);
+        assert_eq!(bl[0].tag, "vless-000");
+    }
+
+    #[test]
+    fn white_list_collapses_overlapping_profiles() {
+        // the same endpoint published by two profiles, plus one that differs
+        // only in the uTLS fingerprint (a genuinely different outbound)
+        let one = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&fp=chrome#a";
+        let same = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&fp=chrome#b";
+        let other_fp = "vless://u@example.com:443?security=reality&pbk=k&sid=a&sni=s.example.com&fp=firefox#c";
+        let text = format!("{one}\n{same}\n{other_fp}\n# comment\n");
+        let list = parse_whitelist(&text);
+        assert_eq!(list.len(), 2, "identical endpoints must collapse");
+        assert_eq!(list[0].tag, "wl-vless-000");
+        assert_eq!(list[1].tag, "wl-vless-001");
+        assert_eq!(list[0].outbound["tls"]["utls"]["fingerprint"], "chrome");
+        assert_eq!(list[1].outbound["tls"]["utls"]["fingerprint"], "firefox");
+    }
+
+    #[test]
+    fn white_list_keeps_blank_and_comment_lines_out() {
+        assert!(parse_whitelist("").is_empty());
+        assert!(parse_whitelist("# profile-title: x\n# Количество: 0\n").is_empty());
     }
 }

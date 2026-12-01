@@ -66,8 +66,27 @@ pub fn to_ui(w: &SettingsWindow, s: &Settings) {
         s.profile.summary.iter().map(|x| x.clone().into()).collect::<Vec<_>>())));
     w.set_profile_last_scan(format_scan(s.profile.last_scan).into());
     w.set_profile_scanning(crate::profiler::snapshot().running);
+    w.set_antidpi_enabled(s.antidpi.enabled);
+    w.set_antidpi_mode(if s.antidpi.mode == "manual" { 1 } else { 0 });
+    w.set_antidpi_strategy(crate::antidpi_strategies::index_of(&s.antidpi.strategy));
+    w.set_antidpi_labels(ModelRc::new(VecModel::from(
+        crate::antidpi_strategies::labels().into_iter().map(Into::into).collect::<Vec<_>>())));
+    w.set_antidpi_note(crate::antidpi_ui::probe_note().into());
+    refresh_antidpi(w, s.antidpi.enabled);
     w.set_apps_open(false);
     wire_apps(w);
+}
+
+/// Refresh the anti-DPI state line (phase, detail, error). Cheap: it only
+/// reads the cached selection and pokes the service pipe.
+pub fn refresh_antidpi(w: &SettingsWindow, enabled: bool) {
+    let st = crate::antidpi::status(enabled);
+    w.set_antidpi_phase(st.phase.label().into());
+    w.set_antidpi_detail(st.detail.into());
+    w.set_antidpi_message(st.message.into());
+    w.set_antidpi_warning(st.warning.into());
+    w.set_antidpi_dns_enabled(st.dns_enabled);
+    w.set_antidpi_service_missing(st.phase == crate::antidpi::Phase::ServiceMissing);
 }
 
 /// Refresh only the read-only diagnostics view (cheap; called on a timer).
@@ -153,6 +172,12 @@ pub fn from_ui(w: &SettingsWindow) -> Settings {
     s.security.cert_store = w.get_cert_store().to_string();
     s.interface.theme = w.get_theme().to_string();
     s.interface.accent = w.get_accent().to_string();
+    s.antidpi.enabled = w.get_antidpi_enabled();
+    s.antidpi.mode = if w.get_antidpi_mode() == 1 { "manual".into() } else { "auto".into() };
+    s.antidpi.strategy = crate::antidpi_strategies::STRATEGIES
+        .get(w.get_antidpi_strategy().max(0) as usize)
+        .map(|s| s.id.to_string())
+        .unwrap_or_default();
     s
 }
 

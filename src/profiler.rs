@@ -188,8 +188,10 @@ fn representatives(outbounds: &[serde_json::Value]) -> Vec<(Class, String)> {
     order.into_iter().map(|c| (c, seen[&c].clone())).collect()
 }
 
-/// Run the full scan on a background thread. Returns the join handle.
-pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
+/// Run the scan on a background thread. Returns the join handle.
+/// `quick` = launch-time re-validation with a cached profile: one probe per
+/// class and sticky verdicts (see `profiler_quick::merge`).
+pub fn spawn(_tests: &panel::Tests, quick: bool) -> std::thread::JoinHandle<()> {
     // Sweep probe configs left behind by force-killed sessions (Drop never ran).
     if let Ok(rd) = std::fs::read_dir(config::data_dir()) {
         for e in rd.flatten() {
@@ -202,14 +204,16 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
     let outbounds: Vec<serde_json::Value> = config::servers().into_iter().map(|s| s.outbound).collect();
     let reps = representatives(&outbounds);
     let classes_present = reps.len();
-    let total = 3 + classes_present * 3; // ipv6 + clock + dns + per-class samples
+    let per = if quick { 1 } else { 3 };
+    let total = 3 + classes_present * per; // ipv6 + clock + dns + per-class samples
+    let label = if quick { "Перепроверка окружения" } else { "Скан окружения" };
     {
         let mut s = state().lock().unwrap();
         s.running = true;
         s.cancelled = false;
         s.done = 0;
         s.total = total;
-        s.text = "Скан окружения: подготовка".into();
+        s.text = format!("{label}: подготовка");
         s.steps = steps::new_steps();
     }
     std::thread::spawn(move || {
@@ -218,7 +222,7 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
         let bump = |text: &str| {
             let mut s = state().lock().unwrap();
             s.done += 1;
-            s.text = format!("Скан окружения: {text} ({}/{})", s.done, s.total);
+            s.text = format!("{label}: {text} ({}/{})", s.done, s.total);
         };
         // update one island step row (short lock, cancel-safe on bad index)
         let step = |i: usize, status: StepStatus, detail: String, progress: Option<f32>| {
@@ -244,9 +248,17 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
         }
         // 3. UDP/TCP reachability through an isolated probe core.
         let mut all_samples: Vec<i64> = Vec::new();
+        // Per-class samples: the jitter/loss spread must be measured INSIDE one
+        // class. UDP and TCP have different baseline latencies by design, so
+        // pooling them fakes a "high loss" verdict (a quick scan with UDP 9 ms
+        // and TCP 230 ms looked like a 96 % spread and switched the protocol
+        // order from HY2-first to REALITY-first).
+        let mut udp_samples: Vec<i64> = Vec::new();
+        let mut tcp443_samples: Vec<i64> = Vec::new();
+        let mut tcp_other_samples: Vec<i64> = Vec::new();
         if !cancelled() && budget_left() && !reps.is_empty() {
-            let udp_total = if reps.iter().any(|(c, _)| *c == Class::Udp) { 3 } else { 0 };
-            let tcp_total = reps.iter().filter(|(c, _)| *c != Class::Udp).count() * 3;
+            let udp_total = if reps.iter().any(|(c, _)| *c == Class::Udp) { per } else { 0 };
+            let tcp_total = reps.iter().filter(|(c, _)| *c != Class::Udp).count() * per;
             if udp_total > 0 {
                 step(2, StepStatus::Running, String::new(), Some(0.0));
             } else {
@@ -264,7 +276,7 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
                 Ok(probe) => {
                     for (c, tag) in &reps {
                         let mut samples = Vec::new();
-                        for _ in 0..3 {
+                        for _ in 0..per {
                             if cancelled() || !budget_left() {
                                 break;
                             }
@@ -279,14 +291,21 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
                             }
                             bump("задержка");
                         }
-                        let alive = majority_alive(&samples);
+                        let alive = if quick { samples.first().map(|p| *p >= 0) } else { majority_alive(&samples) };
                         match c {
                             Class::Udp => {
+                                udp_samples.extend(samples.iter().copied());
                                 scan.udp = ClassResult { present: true, alive };
                                 step(2, StepStatus::Done, steps::class_detail(alive), Some(1.0));
                             }
-                            Class::Tcp443 => scan.tcp443 = ClassResult { present: true, alive },
-                            Class::TcpOther => scan.tcp_other = ClassResult { present: true, alive },
+                            Class::Tcp443 => {
+                                tcp443_samples.extend(samples.iter().copied());
+                                scan.tcp443 = ClassResult { present: true, alive };
+                            }
+                            Class::TcpOther => {
+                                tcp_other_samples.extend(samples.iter().copied());
+                                scan.tcp_other = ClassResult { present: true, alive };
+                            }
                         }
                     }
                     if tcp_total > 0 {
@@ -314,8 +333,18 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
                 }
             }
         }
-        // 4. Loss/jitter from the collected samples.
-        scan.loss_high = loss_high(&all_samples);
+        // 4. Loss/jitter from the collected samples — per class, never across
+        //    classes (a class needs >= 2 good samples, so a quick scan keeps
+        //    the cached verdict instead of inventing one).
+        scan.loss_high = {
+            let mut verdict: Option<bool> = None;
+            for samples in [&udp_samples, &tcp443_samples, &tcp_other_samples] {
+                if let Some(high) = loss_high(samples) {
+                    verdict = Some(verdict.unwrap_or(false) || high);
+                }
+            }
+            verdict
+        };
 
         // 5. DNS pollution note (best-effort).
         if !cancelled() && budget_left() {
@@ -333,7 +362,15 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
             return;
         }
         step(5, StepStatus::Running, String::new(), None);
-        let mut profile = derive_verdicts(&scan);
+        let mut profile = if quick {
+            crate::profiler_quick::merge(
+                &crate::settings::get().profile,
+                &scan,
+                all_samples.iter().any(|p| *p >= 0),
+            )
+        } else {
+            derive_verdicts(&scan)
+        };
         profile.last_scan = Some(now_ms());
         let detail = steps::profile_detail(&profile.summary);
         match crate::settings::save_profile(profile) {
@@ -354,109 +391,5 @@ pub fn spawn(_tests: &panel::Tests) -> std::thread::JoinHandle<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn summary_requires_majority() {
-        assert_eq!(summary(&[100, 20, 60]), (Some(60), 0));
-        assert_eq!(summary(&[-1, 20, -1]), (None, 2));
-        assert_eq!(summary(&[]), (None, 0));
-    }
-
-    #[test]
-    fn majority_alive_threshold() {
-        assert_eq!(majority_alive(&[10, -1, 20]), Some(true));
-        assert_eq!(majority_alive(&[10, -1, -1]), Some(false));
-        assert_eq!(majority_alive(&[]), None);
-    }
-
-    #[test]
-    fn loss_high_spread() {
-        // tight samples -> not high; wide spread -> high; <2 good -> None
-        assert_eq!(loss_high(&[100, 105, 98, 102]), Some(false));
-        assert_eq!(loss_high(&[100, 1000, 120]), Some(true));
-        assert_eq!(loss_high(&[50, -1, -1]), None);
-    }
-
-    #[test]
-    fn derive_udp_blocked_prefers_tcp() {
-        let scan = Scan {
-            udp: ClassResult { present: true, alive: Some(false) },
-            tcp443: ClassResult { present: true, alive: Some(true) },
-            ..Default::default()
-        };
-        let p = derive_verdicts(&scan);
-        assert_eq!(p.udp_blocked, Some(true));
-        assert_eq!(p.tcp443_ok, Some(true));
-        assert_eq!(p.protocol_priority, TCP_FIRST.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert!(p.summary.iter().any(|s| s.contains("приоритет TCP")));
-    }
-
-    #[test]
-    fn derive_udp_blocked_needs_a_live_tcp() {
-        // all UDP down and no TCP ok -> insufficient, not "blocked"
-        let scan = Scan {
-            udp: ClassResult { present: true, alive: Some(false) },
-            tcp443: ClassResult { present: false, alive: None },
-            tcp_other: ClassResult { present: false, alive: None },
-            ..Default::default()
-        };
-        assert_eq!(derive_verdicts(&scan).udp_blocked, None);
-    }
-
-    #[test]
-    fn derive_reality_first_when_loss_high_udp_ok() {
-        let scan = Scan {
-            udp: ClassResult { present: true, alive: Some(true) },
-            loss_high: Some(true),
-            ..Default::default()
-        };
-        let p = derive_verdicts(&scan);
-        assert_eq!(p.udp_blocked, Some(false));
-        assert_eq!(p.protocol_priority, REALITY_FIRST.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn derive_hy2_first_when_healthy() {
-        let scan = Scan {
-            udp: ClassResult { present: true, alive: Some(true) },
-            loss_high: Some(false),
-            ipv6_available: Some(true),
-            clock_skew_ms: Some(50),
-            ..Default::default()
-        };
-        let p = derive_verdicts(&scan);
-        assert_eq!(p.protocol_priority.first().map(String::as_str), Some("hy2"));
-        assert_eq!(p.clock_skew_ms, Some(50));
-        assert!(p.summary.iter().any(|s| s.contains("IPv6 доступен")));
-    }
-
-    #[test]
-    fn derive_records_dns_note_and_skips_absent_classes() {
-        let scan = Scan {
-            dns_note: Some("системный DNS отвечает иначе, чем DoH".into()),
-            ..Default::default()
-        };
-        let p = derive_verdicts(&scan);
-        assert_eq!(p.tcp443_ok, None);
-        assert!(p.summary.iter().any(|s| s.contains("DoH")));
-    }
-
-    #[test]
-    fn representatives_one_per_class_in_order() {
-        let obs = vec![
-            json!({"type":"trojan","tag":"t1","server_port":443}),
-            json!({"type":"hysteria2","tag":"h1"}),
-            json!({"type":"vless","tag":"v1","server_port":2053}),
-            json!({"type":"trojan","tag":"t2","server_port":443}),
-        ];
-        let reps = representatives(&obs);
-        assert_eq!(reps, vec![
-            (Class::Tcp443, "t1".to_string()),
-            (Class::Udp, "h1".to_string()),
-            (Class::TcpOther, "v1".to_string()),
-        ]);
-    }
-}
+#[path = "profiler_tests.rs"]
+mod tests;

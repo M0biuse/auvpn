@@ -1,0 +1,128 @@
+// AUVPN — settings section "Обход DPI" (anti-DPI module).
+//
+// One screen, no wizard, no step-by-step flow: the module picks a strategy by
+// itself, keeps it, and only a manual rescan replaces it. Every control is
+// visible at a glance; the state line always says what is going on.
+
+import { Theme } from "theme.slint";
+import { Picker } from "inputs.slint";
+import { ToggleSwitch, SettingRow, TestBtn } from "widgets.slint";
+
+export component DpiSection inherits VerticalLayout {
+    in-out property <bool> enabled: false;
+    in-out property <int> mode: 0;                 // 0 auto, 1 manual
+    in-out property <int> strategy: 0;             // index in the catalogue
+    in property <[string]> strategy-labels;
+    in property <string> phase: "";
+    in property <string> detail: "";
+    in property <string> message: "";
+    in property <string> note: "";
+    in property <string> warning: "";
+    in property <bool> service-missing: false;
+    in property <bool> scanning: false;
+    in-out property <bool> dns-enabled: false;
+    callback rescan();
+    callback install-service();
+    callback toggle-dns();
+
+    spacing: 4px;
+    SettingRow {
+        label: "Обход DPI";
+        desc: "Обход реза DPI у провайдера. Стратегия подбирается один раз.";
+        ToggleSwitch { on: root.enabled; toggled => { root.enabled = !root.enabled; } }
+    }
+    if root.enabled : SettingRow {
+        label: "Режим";
+        desc: root.mode == 0
+            ? "AUVPN сам подберёт стратегию и запомнит её."
+            : "Использовать выбранную ниже стратегию.";
+        Picker {
+            width: 230px;
+            model: ["Подбирать автоматически", "Выбрать вручную"];
+            current-index <=> root.mode;
+        }
+    }
+    if root.enabled && root.mode == 1 : SettingRow {
+        label: "Стратегия";
+        desc: "Меняйте, только если автоматическая стратегия не помогает.";
+        Picker {
+            width: 330px;
+            model: root.strategy-labels;
+            current-index <=> root.strategy;
+        }
+    }
+    SettingRow {
+        label: "Защищённый DNS";
+        desc: "Провайдер подменяет ответы DNS: без защищённого резолвера у заблокированных сайтов нет адреса.";
+        ToggleSwitch { on: root.dns-enabled; toggled => { root.dns-enabled = !root.dns-enabled; root.toggle-dns(); } }
+    }
+    if root.enabled : Rectangle {
+        height: 46px;
+        border-radius: 8px;
+        background: Theme.fill-subtle;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text {
+                    text: root.phase;
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.text-strong;
+                    overflow: elide;
+                }
+                if root.detail != "" : Text {
+                    text: root.detail;
+                    font-size: 10px;
+                    color: Theme.text-faint;
+                    overflow: elide;
+                }
+            }
+            TestBtn {
+                width: 130px;
+                label: root.scanning ? "Подбор…" : "Пересканировать";
+                disabled: root.scanning;
+                cross-axis-self-alignment: center;
+                clicked => { root.rescan(); }
+            }
+        }
+    }
+    if root.message != "" : Text {
+        text: root.message;
+        color: Theme.danger;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+    if root.warning != "" : Text {
+        text: root.warning;
+        color: Theme.caution;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+    if root.service-missing : HorizontalLayout {
+        spacing: 10px;
+        TestBtn {
+            width: 170px;
+            label: "Установить службу";
+            highlighted: true;
+            clicked => { root.install-service(); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: "Служба AUVPN Anti-DPI не установлена: без неё обход не работает.";
+            font-size: 10px;
+            color: Theme.text-hint;
+            wrap: word-wrap;
+            cross-axis-self-alignment: center;
+        }
+    }
+    if root.enabled : Text {
+        text: root.note != "" ? root.note : "Обход меняет маршрут трафика в системе. Если интернет пропал — выключите переключатель и нажмите «Пересканировать».";
+        color: Theme.text-hint;
+        font-size: 10px;
+        wrap: word-wrap;
+    }
+}
