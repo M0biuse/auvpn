@@ -56,6 +56,7 @@ AUVPN — самостоятельный клиент поверх опенсо�
 |---|---|
 | ![Док](assets/screenshots/dock.png) | ![Серверы](assets/screenshots/servers.png) |
 | ![Сценарии](assets/screenshots/scenarios.png) | ![Обход DPI](assets/screenshots/antidpi.png) |
+| ![Статус](assets/screenshots/status.png) | |
 
 ## Быстрый старт
 
