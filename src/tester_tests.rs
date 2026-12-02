@@ -196,6 +196,47 @@ fn live_probe_errors() {
     }
 }
 
+/// The bench core measures the servers of a chunk: the switch of the
+/// selector and the download through the mixed inbound must work.
+#[test]
+#[ignore]
+fn live_speed_bench() {
+    config::init();
+    let list = config::list_of(crate::source::Source::Blacklist);
+    if list.len() < 5 {
+        println!("no list in the data directory");
+        return;
+    }
+    let state = crate::panel::new_tests();
+    // two servers that answered in the last scan
+    let st = state.lock().unwrap();
+    let mut living: Vec<String> = st
+        .iter()
+        .filter(|(_, e)| e.ping >= 0)
+        .map(|(tag, _)| tag.clone())
+        .collect();
+    living.sort();
+    drop(st);
+    living.truncate(2);
+    if living.is_empty() {
+        println!("no living server in the results");
+        return;
+    }
+    let sample: Vec<crate::parse::ParsedServer> = list
+        .iter()
+        .filter(|s| living.contains(&s.tag))
+        .cloned()
+        .collect();
+    let prog = crate::panel::new_progress();
+    crate::tester_speed::speed_all(sample.clone(), &state, &prog, &Arc::new(AtomicBool::new(false)));
+    let st = state.lock().unwrap();
+    for server in &sample {
+        let speed = st.get(&server.tag).map(|e| e.speed).unwrap_or(0);
+        println!("{}: {} B/s", server.tag, speed);
+        assert!(speed > 0, "the bench must measure a living server");
+    }
+}
+
 /// A fresh result is reused: the second scan measures nothing new.
 #[test]
 fn a_fresh_result_is_not_measured_again() {

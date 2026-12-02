@@ -106,10 +106,10 @@ fn bench_chunk(
         }
         std::thread::sleep(Duration::from_millis(150));
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&file);
     if !api_up {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&file);
         return;
     }
 
@@ -120,7 +120,7 @@ fn bench_chunk(
         {
             let mut st = state.lock().unwrap();
             if generation != crate::panel::test_generation() {
-                return;
+                break;
             }
             let entry = st.entry(server.tag.clone()).or_default();
             entry.testing = true;
@@ -133,7 +133,7 @@ fn bench_chunk(
         {
             let mut st = state.lock().unwrap();
             if generation != crate::panel::test_generation() {
-                return;
+                break;
             }
             let entry = st.entry(server.tag.clone()).or_default();
             entry.testing = false;
@@ -142,6 +142,11 @@ fn bench_chunk(
         crate::panel::save_tests(&state.lock().unwrap());
         prog.done.fetch_add(1, Ordering::Relaxed);
     }
+    // The core lives as long as the measurements: it holds the servers of the
+    // chunk and switches between them.
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&file);
 }
 
 /// Switch the bench to one server of the list.
