@@ -65,7 +65,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
     });
-    ui.on_close(|| { let _ = slint::quit_event_loop(); });
+    ui.on_dismiss(|| { let _ = slint::quit_event_loop(); });
     ui.run()?;
     Ok(())
 }

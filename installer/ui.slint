@@ -18,7 +18,7 @@ export component InstallerWindow inherits Window {
     in-out property <bool> show-documents: false;
     callback install(string);
     callback launch();
-    callback close();
+    callback dismiss();
     VerticalLayout {
         padding: 32px;
         spacing: 24px;
@@ -78,7 +78,7 @@ export component InstallerWindow inherits Window {
         HorizontalLayout {
             spacing: 12px;
             Text { text: "0.2.0 · Автозапуск по желанию"; color: Theme.text-muted; }
-            Button { text: "Закрыть"; enabled: !root.busy; clicked => { root.close(); } }
+            Button { text: "Закрыть"; enabled: !root.busy; clicked => { root.dismiss(); } }
             install-btn := Button {
                 text: root.installed ? "Запустить AUVPN" : (root.busy ? "Устанавливается…" : "Установить");
                 enabled: !root.busy && (root.installed || root.reviewed);
