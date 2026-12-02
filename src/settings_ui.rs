@@ -66,13 +66,20 @@ pub fn to_ui(w: &SettingsWindow, s: &Settings) {
         s.profile.summary.iter().map(|x| x.clone().into()).collect::<Vec<_>>())));
     w.set_profile_last_scan(format_scan(s.profile.last_scan).into());
     w.set_profile_scanning(crate::profiler::snapshot().running);
-    w.set_antidpi_enabled(s.antidpi.enabled);
     w.set_antidpi_mode(if s.antidpi.mode == "manual" { 1 } else { 0 });
     w.set_antidpi_strategy(crate::antidpi_strategies::index_of(&s.antidpi.strategy));
     w.set_antidpi_labels(ModelRc::new(VecModel::from(
         crate::antidpi_strategies::labels().into_iter().map(Into::into).collect::<Vec<_>>())));
     w.set_antidpi_note(crate::antidpi_ui::probe_note().into());
-    refresh_antidpi(w, s.antidpi.enabled);
+    // The module belongs to the elevated service: the switch shows what the
+    // service really does, not what the settings of this copy of the app
+    // remember. The service answers in the background, so the first open may
+    // still show the stored value.
+    let enabled = crate::antidpi::last_service_state()
+        .map(|state| state.enabled)
+        .unwrap_or(s.antidpi.enabled);
+    w.set_antidpi_enabled(enabled);
+    refresh_antidpi(w, enabled);
     w.set_apps_open(false);
     wire_apps(w);
 }

@@ -392,6 +392,9 @@ pub fn spawn(
                     }
                     let autostart = new.general.autostart;
                     let antidpi_enabled = new.antidpi.enabled;
+                    // The state of the module belongs to the service: the app
+                    // may only change it when the user switches it here.
+                    let antidpi_before = settings::get().antidpi.enabled;
                     let effect = match crate::settings_transaction::apply(&mut mgr, new, connected) {
                         Ok(state) => { connected = state; settings::Effect::AppOnly },
                         Err(e) => {
@@ -411,7 +414,9 @@ pub fn spawn(
                         push(&weak, move |ui| ui.set_error_text(format!("Автозапуск: {e}").into()));
                     }
                     // the elevated service must follow the switch of the module
-                    crate::antidpi::sync_service(antidpi_enabled);
+                    if antidpi_enabled != antidpi_before {
+                        crate::antidpi::sync_service(antidpi_enabled);
+                    }
                 }
                 Command::Shutdown => {
                     if let Err(e) = mgr.stop() { eprintln!("Worker cleanup: {e}"); }

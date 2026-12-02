@@ -102,6 +102,100 @@ fn live_scan_sequential_baseline() {
     );
 }
 
+/// The scan of the white lists: they are the quick path, they have to
+/// give living servers.
+#[test]
+#[ignore]
+fn live_scan_whitelist() {
+    config::init();
+    let list = config::list_of(crate::source::Source::Whitelist);
+    if list.is_empty() {
+        println!("no white list in the data directory");
+        return;
+    }
+    let state = crate::panel::new_tests();
+    let prog = crate::panel::new_progress();
+    let stop = Arc::new(AtomicBool::new(false));
+    let start = Instant::now();
+    ping_all(list.clone(), &state, &prog, &stop);
+    let elapsed = start.elapsed();
+    let st = state.lock().unwrap();
+    let alive = st.values().filter(|e| e.ping >= 0).count();
+    let wl_alive = st
+        .iter()
+        .filter(|(tag, e)| tag.starts_with("wl-") && e.ping >= 0)
+        .count();
+    println!(
+        "white list: {} servers in {elapsed:?}, state alive={alive}, wl alive={wl_alive}",
+        list.len()
+    );
+    for (tag, entry) in st.iter().filter(|(t, _)| t.starts_with("wl-")).take(5) {
+        println!("  {tag}: {} ms", entry.ping);
+    }
+}
+
+/// The errors of the probe core: what the white-list servers answer.
+#[test]
+#[ignore]
+fn live_probe_errors() {
+    config::init();
+    let list = config::list_of(crate::source::Source::Whitelist);
+    if list.is_empty() {
+        println!("no white list in the data directory");
+        return;
+    }
+    let sample: Vec<crate::parse::ParsedServer> = list.iter().take(3).cloned().collect();
+    let outbounds: Vec<serde_json::Value> =
+        sample.iter().map(|s| s.outbound.clone()).collect();
+    let (Ok(pp), Ok(ap)) = (free_port(), free_port()) else { return };
+    let file = config::data_dir().join("probe-diag.json");
+    std::fs::write(
+        &file,
+        serde_json::to_string(&config::build_probe_config_multi(&outbounds, pp, ap)).unwrap(),
+    )
+    .unwrap();
+    let log = config::data_dir().join("probe-diag.log");
+    use std::os::windows::process::CommandExt;
+    let stderr = std::fs::File::create(&log).unwrap();
+    let mut child = std::process::Command::new(crate::core::CoreManager::exe_path())
+        .arg("run")
+        .arg("-c")
+        .arg(&file)
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr)
+        .creation_flags(crate::win::CREATE_NO_WINDOW)
+        .spawn()
+        .unwrap();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], ap));
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    for server in &sample {
+        let url = format!(
+            "http://127.0.0.1:{ap}/proxies/{}/delay?url=https://www.gstatic.com/generate_204&timeout=8000",
+            server.tag
+        );
+        let answer = crate::security::authorize(ureq::get(&url))
+            .timeout(Duration::from_secs(12))
+            .call()
+            .map(|r| r.into_string().unwrap_or_default())
+            .unwrap_or_else(|e| format!("request failed: {e}"));
+        println!("{} -> {answer}", server.tag);
+        println!("   outbound: {}", server.outbound);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Ok(text) = std::fs::read_to_string(&log) {
+        for line in text.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
+            println!("log: {line}");
+        }
+    }
+}
+
 /// A fresh result is reused: the second scan measures nothing new.
 #[test]
 fn a_fresh_result_is_not_measured_again() {

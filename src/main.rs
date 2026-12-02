@@ -87,14 +87,15 @@ fn main() -> anyhow::Result<()> {
     let (tx_test, rx_test) = mpsc::channel::<panel::TestCmd>();
     tester::spawn_tester(rx_test, tests.clone(), prog.clone(), test_stop.clone());
     panel::spawn_poll(tx, panel_open.clone(), tests.clone(), prog.clone());
-    // The white lists are the quick path: a few hundred curated servers
-    // instead of the whole subscription. They are checked in the background
-    // right after the start, so the window shows working servers at once.
-    if !config::whitelist().is_empty() {
+    // The list that is in use is checked in the background right after the
+    // start: the rows of the window fill with the measured pings while the
+    // app is already open, and the dead servers leave the list.
+    {
         let start_tx = tx_test.clone();
+        let source = config::source();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(2));
-            let _ = start_tx.send(panel::TestCmd::PingList(crate::source::Source::Whitelist));
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = start_tx.send(panel::TestCmd::PingList(source));
         });
     }
 
@@ -313,12 +314,11 @@ fn main() -> anyhow::Result<()> {
     // anti-DPI: the dock indicator and the manual re-probe button
     let _antidpi_timer = antidpi_ui::dock_indicator(weak.clone());
     antidpi_ui::wire_settings(&settings_win);
-    // The elevated service is told about the module in the background: the
-    // app must not wait for it to start.
-    {
-        let enabled = settings::get().antidpi.enabled;
-        std::thread::spawn(move || antidpi::sync_service(enabled));
-    }
+    // The state of the module belongs to the elevated service, and the app
+    // only reads it here. A start must never change it: the portable build
+    // has its own settings and would switch the module of the installed one
+    // off. The user switches the module in the settings, and only then the
+    // service is told about it.
     antidpi_ui::watch_service();
 
     // popups follow the bar while dragging

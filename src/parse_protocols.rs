@@ -40,9 +40,24 @@ fn nonempty(s: Option<&str>) -> Option<String> {
     s.filter(|s| !s.is_empty()).map(|s| s.to_string())
 }
 
+/// The ALPN of a link.
+///
+/// The upstream encodes the value twice (`alpn=http%252F1.1`): the query
+/// parser decodes it once, and the core would then compare "http%2F1.1" with
+/// the "http/1.1" of the server — the handshake fails and the server looks
+/// dead. One more decoding gives the core the value it expects.
 fn alpn_list(p: &HashMap<String, String>) -> Vec<String> {
     p.get("alpn")
-        .map(|a| a.split(',').filter(|s| !s.is_empty()).map(String::from).collect())
+        .map(|a| {
+            // The value is decoded first: the separator of the list is
+            // encoded too ("h2%252Chttp%252F1.1").
+            let decoded = pct(a);
+            decoded
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -174,7 +189,14 @@ pub(crate) fn parse_vmess(line: &str) -> Option<ParsedServer> {
         let sni = nonempty(v["sni"].as_str()).unwrap_or_else(|| host.to_string());
         let alpn = v["alpn"]
             .as_str()
-            .map(|a| a.split(',').filter(|s| !s.is_empty()).map(String::from).collect())
+            .map(|a| {
+                let decoded = pct(a);
+                decoded
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         let insecure = ["insecure", "allowInsecure", "skip-cert-verify"].iter().any(|k| {
             v[*k] == true || v[*k] == 1 || matches!(v[*k].as_str(), Some("1" | "true"))

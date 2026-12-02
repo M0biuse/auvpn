@@ -165,17 +165,10 @@ pub fn retag(old: &[ParsedServer], new: &[ParsedServer], tag: &str) -> Option<St
 
 /// The list currently in use (shown tab and automatic group).
 ///
-/// The white lists are the curated and quick path: they are the default
-/// when the user has not chosen a list yet and they are not empty.
+/// The black list is the default: it holds the whole subscription, and the
+/// white lists are a curated alternative that the user picks in the window.
 pub fn source() -> Source {
     let raw = std::fs::read_to_string(super::data_dir().join("source.txt")).unwrap_or_default();
-    if raw.trim().is_empty() {
-        return if whitelist().is_empty() {
-            Source::Blacklist
-        } else {
-            Source::Whitelist
-        };
-    }
     Source::from_marker(&raw)
 }
 pub fn set_source(src: Source) {

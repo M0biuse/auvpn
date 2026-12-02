@@ -168,6 +168,23 @@ mod tests {
     }
 
     #[test]
+    fn the_alpn_of_the_upstream_is_decoded_twice() {
+        // the upstream encodes the value twice: the core would compare
+        // "http%2F1.1" with the "http/1.1" of the server, the handshake
+        // would fail and a working server would look dead
+        let link = "vless://u@example.com:443?security=tls&alpn=http%252F1.1";
+        let s = parse_link(link).unwrap();
+        assert_eq!(s.outbound["tls"]["alpn"], json!(["http/1.1"]));
+        let link = "vless://u@example.com:443?security=tls&alpn=h2%252Chttp%252F1.1";
+        let s = parse_link(link).unwrap();
+        assert_eq!(s.outbound["tls"]["alpn"], json!(["h2", "http/1.1"]));
+        // a plain value stays as it is
+        let link = "vless://u@example.com:443?security=tls&alpn=h2";
+        let s = parse_link(link).unwrap();
+        assert_eq!(s.outbound["tls"]["alpn"], json!(["h2"]));
+    }
+
+    #[test]
     fn vmess_ws_tls() {
         // real-shaped link with stripped padding
         let json = r#"{"v":"2","ps":"🇸🇬 Singapore | [BL]","add":"141.193.213.20","port":"8443","id":"bd67fcd2-ec34-40a6-aac6-67731f2d7011","aid":"0","net":"ws","type":"none","tls":"tls","sni":"matrix.phonicsindia.mobi","path":"/","host":"","scy":"auto","alpn":"","fp":"chrome"}"#;
