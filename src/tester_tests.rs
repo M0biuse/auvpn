@@ -21,9 +21,11 @@ fn live_scan_speed() {
     let start = Instant::now();
     ping_all(list.clone(), &state, &prog, &stop);
     let elapsed = start.elapsed();
-    let alive = config::list_of(crate::source::Source::Blacklist).len();
+    let st = state.lock().unwrap();
+    let alive = st.values().filter(|e| e.ping >= 0).count();
+    let dead = st.values().filter(|e| e.ping < 0).count();
     println!(
-        "scan: {} servers in {elapsed:?}, {alive} alive",
+        "scan: {} servers in {elapsed:?}, {alive} alive, {dead} dead",
         list.len()
     );
     assert!(
@@ -134,24 +136,35 @@ fn live_scan_whitelist() {
     }
 }
 
-/// The errors of the probe core: what the white-list servers answer.
+/// The errors of the probe core: what the servers answer.
 #[test]
 #[ignore]
 fn live_probe_errors() {
     config::init();
-    let list = config::list_of(crate::source::Source::Whitelist);
+    let list = config::list_of(crate::source::Source::Blacklist);
     if list.is_empty() {
-        println!("no white list in the data directory");
+        println!("no list in the data directory");
         return;
     }
-    let sample: Vec<crate::parse::ParsedServer> = list.iter().take(3).cloned().collect();
+    let sample: Vec<crate::parse::ParsedServer> = list
+        .iter()
+        .filter(|s| s.tag.starts_with("vless-"))
+        .take(3)
+        .cloned()
+        .collect();
+    if sample.is_empty() {
+        println!("no vless server in the list");
+        return;
+    }
     let outbounds: Vec<serde_json::Value> =
         sample.iter().map(|s| s.outbound.clone()).collect();
     let (Ok(pp), Ok(ap)) = (free_port(), free_port()) else { return };
     let file = config::data_dir().join("probe-diag.json");
+    let mut cfg = config::build_probe_config_multi(&outbounds, pp, ap);
+    cfg["log"]["level"] = serde_json::json!("debug");
     std::fs::write(
         &file,
-        serde_json::to_string(&config::build_probe_config_multi(&outbounds, pp, ap)).unwrap(),
+        serde_json::to_string(&cfg).unwrap(),
     )
     .unwrap();
     let log = config::data_dir().join("probe-diag.log");
@@ -190,7 +203,7 @@ fn live_probe_errors() {
     let _ = child.kill();
     let _ = child.wait();
     if let Ok(text) = std::fs::read_to_string(&log) {
-        for line in text.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
+        for line in text.lines().rev().take(15).collect::<Vec<_>>().into_iter().rev() {
             println!("log: {line}");
         }
     }
@@ -198,6 +211,9 @@ fn live_probe_errors() {
 
 /// The bench core measures the servers of a chunk: the switch of the
 /// selector and the download through the mixed inbound must work.
+///
+/// The test finds living servers itself, so it does not depend on the
+/// results of an earlier scan.
 #[test]
 #[ignore]
 fn live_speed_bench() {
@@ -208,33 +224,51 @@ fn live_speed_bench() {
         return;
     }
     let state = crate::panel::new_tests();
-    // two servers that answered in the last scan
-    let st = state.lock().unwrap();
-    let mut living: Vec<String> = st
-        .iter()
-        .filter(|(_, e)| e.ping >= 0)
-        .map(|(tag, _)| tag.clone())
-        .collect();
-    living.sort();
-    drop(st);
-    living.truncate(2);
-    if living.is_empty() {
-        println!("no living server in the results");
-        return;
+    let prog = crate::panel::new_progress();
+    let stop = Arc::new(AtomicBool::new(false));
+    // a sample spread over the whole list is enough to find a server that answers
+    let step = (list.len() / 16).max(1);
+    let sample: Vec<crate::parse::ParsedServer> = list.iter().step_by(step).take(16).cloned().collect();
+    // the old results are dropped: the test measures the servers itself
+    {
+        let mut st = state.lock().unwrap();
+        for server in &sample {
+            if let Some(entry) = st.get_mut(&server.tag) {
+                entry.at = 0;
+            }
+        }
     }
-    let sample: Vec<crate::parse::ParsedServer> = list
+    ping_all(sample.clone(), &state, &prog, &stop);
+    let st = state.lock().unwrap();
+    let living: Vec<crate::parse::ParsedServer> = sample
         .iter()
-        .filter(|s| living.contains(&s.tag))
+        .filter(|s| st.get(&s.tag).map(|e| e.ping >= 0).unwrap_or(false))
         .cloned()
         .collect();
-    let prog = crate::panel::new_progress();
-    crate::tester_speed::speed_all(sample.clone(), &state, &prog, &Arc::new(AtomicBool::new(false)));
-    let st = state.lock().unwrap();
     for server in &sample {
-        let speed = st.get(&server.tag).map(|e| e.speed).unwrap_or(0);
-        println!("{}: {} B/s", server.tag, speed);
-        assert!(speed > 0, "the bench must measure a living server");
+        let ping = st.get(&server.tag).map(|e| e.ping).unwrap_or(-1);
+        println!("  {}: {ping} ms", server.tag);
     }
+    drop(st);
+    // the bench core measures the whole sample: the core has to survive the
+    // whole chunk, otherwise every server stays at zero
+    crate::tester_speed::speed_all(sample.clone(), &state, &prog, &stop);
+    let st = state.lock().unwrap();
+    let mut measured = 0;
+    for server in &sample {
+        let entry = st.get(&server.tag).cloned().unwrap_or_default();
+        println!("  {}: {} B/s", server.tag, entry.speed);
+        assert!(!entry.testing, "the server stays in the measuring state");
+        if entry.speed > 0 {
+            measured += 1;
+        }
+    }
+    drop(st);
+    if living.is_empty() {
+        println!("no living server in the sample: the bench ran without a target");
+        return;
+    }
+    assert!(measured > 0, "the bench core did not measure a living server");
 }
 
 /// A fresh result is reused: the second scan measures nothing new.
@@ -269,4 +303,40 @@ fn a_fresh_result_is_not_measured_again() {
     let (known, todo) = split_fresh(&server, &state);
     assert!(known.is_empty());
     assert_eq!(todo.len(), 1);
+}
+
+/// A result taken from the cache keeps the time of its measurement: the cache
+/// expires and the server is checked again instead of staying alive forever.
+#[test]
+fn a_cached_result_is_not_made_fresh_again() {
+    let server = crate::parse::parse_list("vless://u@example.com:443?security=tls");
+    let state: Tests = Arc::new(Mutex::new(HashMap::new()));
+    let old = unix_now() - 60;
+    {
+        let mut st = state.lock().unwrap();
+        for s in &server {
+            st.insert(
+                s.tag.clone(),
+                crate::panel::TestEntry {
+                    testing: false,
+                    kind: 1,
+                    ping: 120,
+                    speed: 0,
+                    at: old,
+                },
+            );
+        }
+    }
+    let (known, todo) = split_fresh(&server, &state);
+    assert_eq!(known.len(), 1);
+    assert!(todo.is_empty());
+    let results = Arc::new(Mutex::new(known));
+    apply(&state, &results, crate::panel::test_generation(), false);
+    let st = state.lock().unwrap();
+    let entry = st.get(&server[0].tag).expect("the entry is there");
+    assert_eq!(
+        entry.at, old,
+        "the cached result must keep the time of its measurement"
+    );
+    assert_eq!(entry.ping, 120, "the cached result must stay in the row");
 }

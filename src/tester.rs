@@ -37,6 +37,11 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// A result of a scan: the ping of the server and the moment it was
+/// measured. A result taken from the cache keeps the time of the old
+/// measurement, so the cache expires and the server is checked again.
+type Results = HashMap<String, (i64, u64)>;
+
 /// Manual tests. The bulk ping runs the reachability stage and then the
 /// protocol probes, the speed tests download through a bench core. `stop`
 /// aborts the remaining queue (set when the user connects or updates).
@@ -110,8 +115,9 @@ fn ping_all(
     let dead: HashSet<String> = scan::dead_tags(&eps, &verdicts).into_iter().collect();
     if !dead.is_empty() {
         let mut map = results.lock().unwrap();
+        let now = unix_now();
         for tag in &dead {
-            map.insert(tag.clone(), -1);
+            map.insert(tag.clone(), (-1, now));
         }
         drop(map);
         apply(state, &results, generation, true);
@@ -135,18 +141,18 @@ fn ping_all(
 fn split_fresh(
     list: &[crate::parse::ParsedServer],
     state: &Tests,
-) -> (HashMap<String, i64>, Vec<crate::parse::ParsedServer>) {
+) -> (Results, Vec<crate::parse::ParsedServer>) {
     let now = unix_now();
     let st = state.lock().unwrap();
-    let mut known = HashMap::new();
+    let mut known = Results::new();
     let mut todo = Vec::new();
     for server in list {
-        let fresh = st
-            .get(&server.tag)
-            .is_some_and(|e| e.at > 0 && now.saturating_sub(e.at) < FRESH_SECONDS);
-        if fresh {
-            let ping = st.get(&server.tag).map(|e| e.ping).unwrap_or(-1);
-            known.insert(server.tag.clone(), ping);
+        let entry = st.get(&server.tag);
+        let fresh = entry.is_some_and(|e| e.at > 0 && now.saturating_sub(e.at) < FRESH_SECONDS);
+        if let (Some(entry), true) = (entry, fresh) {
+            // the old measurement keeps its own time: the result stays valid
+            // for exactly as long as it was meant to
+            known.insert(server.tag.clone(), (entry.ping, entry.at));
         } else {
             todo.push(server.clone());
         }
@@ -159,23 +165,25 @@ fn split_fresh(
 /// every single result would cost more than the probes themselves.
 fn apply(
     state: &Tests,
-    results: &Arc<Mutex<HashMap<String, i64>>>,
+    results: &Arc<Mutex<Results>>,
     generation: usize,
     resort: bool,
 ) {
-    let snapshot: HashMap<String, i64> = results.lock().unwrap().clone();
+    let snapshot: Results = results.lock().unwrap().clone();
     let mut st = state.lock().unwrap();
     if generation != crate::panel::test_generation() {
         return;
     }
-    for (tag, ping) in &snapshot {
+    for (tag, (ping, at)) in &snapshot {
         let entry = st.entry(tag.clone()).or_default();
         entry.testing = false;
         entry.ping = *ping;
-        entry.at = unix_now();
+        entry.at = *at;
     }
     if resort {
-        crate::config::reorder_by_ping(&snapshot);
+        let pings: HashMap<String, i64> =
+            snapshot.iter().map(|(tag, (ping, _))| (tag.clone(), *ping)).collect();
+        crate::config::reorder_by_ping(&pings);
         crate::panel::save_tests(&st);
     }
 }
@@ -188,7 +196,7 @@ fn probe_all(
     prog: &Arc<Progress>,
     stop: &Arc<AtomicBool>,
     generation: usize,
-    results: &Arc<Mutex<HashMap<String, i64>>>,
+    results: &Arc<Mutex<Results>>,
 ) {
     if list.is_empty() {
         return;
@@ -229,7 +237,7 @@ fn probe_chunk(
     prog: &Arc<Progress>,
     stop: &Arc<AtomicBool>,
     generation: usize,
-    results: &Arc<Mutex<HashMap<String, i64>>>,
+    results: &Arc<Mutex<Results>>,
 ) {
     let outbounds: Vec<serde_json::Value> =
         chunk.iter().map(|s| s.outbound.clone()).collect();
@@ -283,6 +291,14 @@ fn probe_chunk(
             path = Some(file);
             if api_up {
                 probe_parallel(chunk, ap, state, prog, stop, generation, results);
+            } else {
+                // the core did not come up: the servers of the chunk stay
+                // without a result, the old one is not shown as fresh
+                let mut map = results.lock().unwrap();
+                let now = unix_now();
+                for server in chunk {
+                    map.insert(server.tag.clone(), (-1, now));
+                }
             }
         }
     }
@@ -313,7 +329,7 @@ fn probe_parallel(
     prog: &Arc<Progress>,
     stop: &Arc<AtomicBool>,
     generation: usize,
-    results: &Arc<Mutex<HashMap<String, i64>>>,
+    results: &Arc<Mutex<Results>>,
 ) {
     let pending = Arc::new(Mutex::new(VecDeque::from(
         chunk.iter().map(|s| s.tag.clone()).collect::<Vec<String>>(),
@@ -337,7 +353,7 @@ fn probe_parallel(
                     break;
                 }
                 let ping = delay(api_port, &tag);
-                results.lock().unwrap().insert(tag.clone(), ping);
+                results.lock().unwrap().insert(tag.clone(), (ping, unix_now()));
                 {
                     let mut st = state.lock().unwrap();
                     if generation != crate::panel::test_generation() {
